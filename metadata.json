@@ -1,0 +1,11 @@
+{
+  "name": "GeoTarget Analytics",
+  "description": "Dashboard avanzata per l'analisi territoriale, copertura demografica e pianificazione della distribuzione di DDT logistica e scansione bolle con IA.",
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
