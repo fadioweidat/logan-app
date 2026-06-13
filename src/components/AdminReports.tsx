@@ -60,6 +60,12 @@ function hoursDiff(startIso: string | null | undefined, endIso: string | null | 
 
 export function AdminReports({ payload }: { payload: any }) {
   const [tab, setTab] = useState<"daily" | "weekly" | "monthly">("daily");
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3000);
+  };
   
   const todayDate = new Date().toISOString().split("T")[0];
   const currentMonth = todayDate.slice(0, 7);
@@ -71,11 +77,14 @@ export function AdminReports({ payload }: { payload: any }) {
 
   const report = payload || { consegne: [], giri: [], rifornimenti: [], anomalie: [], autisti: [], veicoli: [], guasti: [] };
 
-  // Generate WhatsApp summary
-  const copyToWhatsApp = (text: string) => {
-    navigator.clipboard.writeText(text).then(() => {
-      alert("Testo riepilogo copiato negli appunti! Ora incollalo su WhatsApp.");
-    });
+  // Generate WhatsApp summary — opens wa.me and copies to clipboard as fallback
+  const openWhatsApp = (text: string) => {
+    // Copy to clipboard silently as fallback
+    navigator.clipboard.writeText(text).catch(() => {});
+    // Open WhatsApp Web / WhatsApp with pre-filled message
+    const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, "_blank", "noopener,noreferrer");
+    showToast("✅ Apertura WhatsApp...");
   };
 
   const handlePrint = () => {
@@ -476,7 +485,7 @@ Anomalie: ${monthlyData.totaleAnomalie}`;
           <button onClick={handlePrint} className="p-2 bg-slate-900 hover:bg-slate-800 text-slate-300 rounded-xl border border-slate-700 transition-colors" title="Stampa / Esporta PDF">
             <Printer className="w-4 h-4" />
           </button>
-          <button onClick={() => copyToWhatsApp(tab === "daily" ? waDaily : tab === "weekly" ? waWeekly : waMonthly)} className="flex items-center gap-2 px-3 py-2 bg-[#25D366]/20 hover:bg-[#25D366]/30 text-[#25D366] font-bold text-xs rounded-xl border border-[#25D366]/30 transition-colors">
+          <button onClick={() => openWhatsApp(tab === "daily" ? waDaily : tab === "weekly" ? waWeekly : waMonthly)} className="flex items-center gap-2 px-3 py-2 bg-[#25D366]/20 hover:bg-[#25D366]/30 text-[#25D366] font-bold text-xs rounded-xl border border-[#25D366]/30 transition-colors">
             <Share2 className="w-4 h-4" /> WhatsApp
           </button>
         </div>
@@ -765,8 +774,34 @@ Anomalie: ${monthlyData.totaleAnomalie}`;
         </div>
       )}
 
+      {/* TOAST NOTIFICATION */}
+      {toast && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: "24px",
+            right: "24px",
+            zIndex: 9999,
+            background: "#25D366",
+            color: "#fff",
+            padding: "12px 20px",
+            borderRadius: "12px",
+            fontWeight: 700,
+            fontSize: "13px",
+            boxShadow: "0 4px 24px rgba(37,211,102,0.35)",
+            animation: "fadeInUp 0.25s ease",
+          }}
+        >
+          {toast}
+        </div>
+      )}
+
       {/* STYLES FOR PRINT / PDF */}
       <style>{`
+        @keyframes fadeInUp {
+          from { opacity: 0; transform: translateY(12px); }
+          to   { opacity: 1; transform: translateY(0); }
+        }
         @media print {
           body * { visibility: hidden; }
           .no-print { display: none !important; }
