@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import fs from "fs";
 import path from "path";
-import { ConsegnaRecord, GiroRecord, GiroStopRecord, AnomaliaRecord, RifornimentoRecord } from "../../types";
+import { ConsegnaRecord, DeliveryStatus, GiroRecord, GiroStopRecord, AnomaliaRecord, RifornimentoRecord } from "../../types";
 
 let supabaseInstance: SupabaseClient | null = null;
 let isInitialized = false;
@@ -208,7 +208,7 @@ export class ConsegneRepository {
     throw new Error("Supabase public.consegne non disponibile: inserimento locale disabilitato.");
   }
 
-  static async updateStatus(id: string, stato: "da_fare" | "in_corso" | "consegnata" | "anomalia" | "da_confermare" | "confermata", updatedFields?: Partial<ConsegnaRecord>): Promise<ConsegnaRecord> {
+  static async updateStatus(id: string, stato: DeliveryStatus, updatedFields?: Partial<ConsegnaRecord>): Promise<ConsegnaRecord> {
     const sb = getOrThrowSupabase("ConsegneRepository.updateStatus");
     if (sb) {
       try {
@@ -328,28 +328,93 @@ export class GiriRepository {
 
   static async getActiveByAutista(autistaId: string): Promise<GiroRecord | null> {
     const sb = getOrThrowSupabase("GiriRepository.getActiveByAutista");
+    const today = new Date().toISOString().split("T")[0];
+    const aliases = new Set<string>([autistaId]);
     if (sb) {
       try {
+        try {
+          const { data: autista } = await sb
+            .from("autisti")
+            .select("id,nome,username")
+            .eq("id", autistaId)
+            .maybeSingle();
+          if (autista?.username) aliases.add(String(autista.username));
+          if (autista?.nome) {
+            const legacy = String(autista.nome)
+              .trim()
+              .toLowerCase()
+              .normalize("NFD")
+              .replace(/[\u0300-\u036f]/g, "")
+              .replace(/[^a-z0-9]+/g, "-")
+              .replace(/^-+|-+$/g, "");
+            if (legacy) aliases.add(`driver-${legacy}`);
+          }
+        } catch { /* alias lookup is best effort */ }
+
+        // PREVENZIONE: auto-chiudi i giri orfani di giorni passati (data_giro < oggi, ora_fine NULL).
+        // Un giro aperto di un giorno precedente è abbandonato: non deve mai riapparire.
+        const { data: stale } = await sb
+          .from(GIRI_OPERATIVI_TABLE)
+          .select("id,data_giro,km_iniziali")
+          .in("autista_id", Array.from(aliases))
+          .eq("stato", "aperto")
+          .is("ora_fine", null)
+          .lt("data_giro", today);
+        if (stale && stale.length > 0) {
+          for (const g of stale) {
+            await sb.from(GIRI_OPERATIVI_TABLE).update({
+              stato: "chiuso",
+              ora_fine: new Date().toISOString(),
+              km_finali: (g.km_iniziali ?? 0),
+              note: "Chiuso automaticamente: giro orfano di giorno precedente.",
+              updated_at: new Date().toISOString(),
+            }).eq("id", g.id);
+          }
+        }
+
+        // Only 'aperto' is valid — 'in_corso' cannot exist (CHECK constraint allows only aperto/chiuso)
+        console.log("[ACTIVE_GIRO_SOURCE] Supabase query: autista_id aliases=", Array.from(aliases).join(","), "stato=aperto data_giro=", today);
         const { data, error } = await sb
           .from(GIRI_OPERATIVI_TABLE)
           .select("*")
-          .eq("autista_id", autistaId)
+          .in("autista_id", Array.from(aliases))
           .eq("stato", "aperto")
-          .eq("data_giro", new Date().toISOString().split("T")[0])
-          .maybeSingle(); // handle if empty
+          .eq("data_giro", today)
+          .is("ora_fine", null)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
         if (error) throw error;
+        console.log("[ACTIVE_GIRO_SOURCE] Supabase risposta raw:", data ? JSON.stringify({ id: (data as any).id, stato: (data as any).stato, targa: (data as any).targa, data_giro: (data as any).data_giro, ora_fine: (data as any).ora_fine }) : "null");
+
+        // Defensive: if giro has km_finali set but ora_fine still NULL, the close partially
+        // succeeded (UPDATE split failed mid-way). Auto-close it and return null.
+        if (data && (data as any).km_finali != null) {
+          await sb.from(GIRI_OPERATIVI_TABLE).update({
+            stato: "chiuso",
+            ora_fine: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }).eq("id", (data as any).id);
+          console.warn(`[getActiveByAutista] Auto-closed partially-closed giro ${(data as any).id}`);
+          return null;
+        }
+
         return data as GiroRecord | null;
       } catch (err) {
+        console.error("[ACTIVE_GIRO_SOURCE] Supabase ERRORE (fallback al file):", (err as any)?.message || err);
         handleDatabaseError("GiriRepository.getActiveByAutista", GIRI_OPERATIVI_TABLE, err);
       }
     }
+    console.log("[ACTIVE_GIRO_SOURCE] FILE FALLBACK — lettura", GIRI_FILE);
     ensureDirsExist();
     try {
       const content = fs.readFileSync(GIRI_FILE, "utf-8");
       const records = JSON.parse(content) as GiroRecord[];
-      const today = new Date().toISOString().split("T")[0];
-      return records.find((r) => r.autista_id === autistaId && r.stato === "aperto" && (r.data_giro || r.data) === today) || null;
+      const found = records.find((r) => r.autista_id && aliases.has(r.autista_id) && ["aperto", "in_corso"].includes(r.stato) && (r.data_giro || r.data) === today && !r.ora_fine) || null;
+      console.log("[ACTIVE_GIRO_SOURCE] FILE FALLBACK risultato:", found ? JSON.stringify({ id: found.id, stato: (found as any).stato, targa: (found as any).targa }) : "null");
+      return found;
     } catch {
+      console.log("[ACTIVE_GIRO_SOURCE] FILE FALLBACK: file non trovato, ritorno null");
       return null;
     }
   }
@@ -392,14 +457,38 @@ export class GiriRepository {
     const updatesWithTimestamp = { ...updates, updated_at: new Date().toISOString() };
     if (sb) {
       try {
-        const { data, error } = await sb.from(GIRI_OPERATIVI_TABLE).update(updatesWithTimestamp).eq("id", id).select().single();
-        if (error) throw error;
-        return data as GiroRecord;
+        // Separate UPDATE from SELECT: .update().select().single() throws PGRST116 when
+        // RLS filters the returned row even though the UPDATE committed successfully.
+        // This caused silent fallback to local file while Supabase stayed stale ("aperto").
+        const { error: updateError } = await sb
+          .from(GIRI_OPERATIVI_TABLE)
+          .update(updatesWithTimestamp)
+          .eq("id", id);
+        if (updateError) throw updateError;
+
+        // Fetch the updated record separately (best effort)
+        const { data, error: fetchError } = await sb
+          .from(GIRI_OPERATIVI_TABLE)
+          .select("*")
+          .eq("id", id)
+          .single();
+        if (!fetchError && data) return data as GiroRecord;
+        // SELECT failed but UPDATE committed — synthesize from local file + applied changes
+        try {
+          const local = JSON.parse(fs.readFileSync(GIRI_FILE, "utf-8")) as GiroRecord[];
+          const localRec = local.find((r) => r.id === id);
+          if (localRec) return { ...localRec, ...updatesWithTimestamp };
+        } catch { /* ignore local file errors */ }
+        return { id, km_iniziali: 0, km_finali: null, autista_id: null, ora_inizio: null, ora_fine: null, stato: "chiuso", created_at: new Date().toISOString(), ...updatesWithTimestamp } as GiroRecord;
       } catch (err) {
         handleDatabaseError("GiriRepository.update", GIRI_OPERATIVI_TABLE, err);
+        // Re-throw when Supabase IS configured: prevent false-success fallback that leaves
+        // Supabase stale (stato='aperto') while local file says 'chiuso'.
+        throw err;
       }
     }
 
+    // File fallback — only reached when Supabase is NOT configured (sb === null)
     ensureDirsExist();
     try {
       const content = fs.readFileSync(GIRI_FILE, "utf-8");

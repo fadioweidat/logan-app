@@ -8,7 +8,7 @@
 }
 
 body {
-  @apply bg-slate-100 text-slate-900 antialiased overflow-hidden;
+  @apply bg-slate-100 text-slate-900 antialiased;
   font-family: var(--font-sans);
 }
 

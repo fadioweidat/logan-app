@@ -24,6 +24,7 @@ import {
   Clipboard
 } from "lucide-react";
 import { ConsegnaRecord } from "../types";
+import { safeColli } from "../lib/colli";
 
 // Dynamic canvas watermarking utility for secure Proof of Delivery documents (compact camera-style)
 const addWatermarkToImage = (
@@ -86,7 +87,7 @@ const addWatermarkToImage = (
         colliLine = "NON CONSEGNATO";
       }
 
-      const driverLine = `Autista: ${autistaNome || "Fadi"}`;
+      const driverLine = `Autista: ${autistaNome || "Autista"}`;
 
       const lines = [
         firstLine,
@@ -192,11 +193,15 @@ interface DeliveryCardProps {
   onDelete?: (id: string) => void;
   autistaNome?: string;
   triggerToast?: (msg: string) => void;
+  onOpenInternalMap?: () => void;
 }
 
-export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNome, triggerToast }: DeliveryCardProps) {
+export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNome, triggerToast, onOpenInternalMap }: DeliveryCardProps) {
+  // Colli attesi dal DDT, sanitizzati: protegge da letture OCR errate (es. barcode 53655167).
+  // Se non valido → 1 (default sicuro, il driver conferma manualmente).
+  const expectedColli = safeColli(consegna.colli) ?? 1;
   // Main counter - initially expected, but will auto-adjust based on AI analysis
-  const [colliCount, setColliCount] = useState<number>(consegna.colli || 0);
+  const [colliCount, setColliCount] = useState<number>(safeColli(consegna.colli) ?? 0);
   const [isDetailsCollapsed, setIsDetailsCollapsed] = useState(true);
   const [isAddrEditing, setIsAddrEditing] = useState(false);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
@@ -276,7 +281,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
         provincia,
         colliCount,
         consegna.mittente || "",
-        consegna.colli || 1,
+        expectedColli,
         esito,
         consegna.doc_numero || ""
       );
@@ -291,6 +296,33 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
       clearTimeout(timer);
     };
   }, [colliCount, ragioneSociale, via, comune, cap, provincia, fotoConsegnaOriginale, esito, consegna.mittente, consegna.colli]);
+
+  // --- DRAFT RESTORE: recover esito/colli/foto from sessionStorage on mount ---
+  useEffect(() => {
+    const k = consegna.id;
+    const savedEsito = sessionStorage.getItem(`pod_draft_esito_${k}`) as "consegnato" | "non_consegnato" | "parziale" | null;
+    if (savedEsito) setEsito(savedEsito);
+    const savedColli = sessionStorage.getItem(`pod_draft_colli_${k}`);
+    if (savedColli && !isNaN(Number(savedColli))) setColliCount(Number(savedColli));
+    const savedFoto = sessionStorage.getItem(`pod_draft_foto_${k}`);
+    if (savedFoto) setFotoConsegnaOriginale(savedFoto);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // --- DRAFT SAVE: persist esito, colli, foto on every change ---
+  useEffect(() => {
+    if (esito) sessionStorage.setItem(`pod_draft_esito_${consegna.id}`, esito);
+    else sessionStorage.removeItem(`pod_draft_esito_${consegna.id}`);
+  }, [esito, consegna.id]);
+
+  useEffect(() => {
+    sessionStorage.setItem(`pod_draft_colli_${consegna.id}`, String(colliCount));
+  }, [colliCount, consegna.id]);
+
+  useEffect(() => {
+    if (!fotoConsegnaOriginale || !fotoConsegnaOriginale.startsWith("data:")) return;
+    try { sessionStorage.setItem(`pod_draft_foto_${consegna.id}`, fotoConsegnaOriginale); } catch { /* quota exceeded — silent */ }
+  }, [fotoConsegnaOriginale, consegna.id]);
 
   // Automatic GPS resolution on component mount
   useEffect(() => {
@@ -363,7 +395,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
           provincia,
           colliCount,
           consegna.mittente || "",
-          consegna.colli || 1,
+          expectedColli,
           esito,
           consegna.doc_numero || ""
         );
@@ -390,7 +422,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
             provincia,
             colliCount,
             consegna.mittente || "",
-            consegna.colli || 1,
+            expectedColli,
             esito,
             consegna.doc_numero || ""
           );
@@ -434,7 +466,6 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
       setIsColliManuallyConfirmed(false);
 
       // Rule #5 & New Discrepancy requirement: "Se l'AI rileva una discrepanza, non impostare automaticamente il contatore a zero. Mantenere il valore del DDT"
-      const expectedColli = consegna.colli || 1;
       if (typeof report.colliRilevati === "number") {
         if (report.colliRilevati === expectedColli) {
           setColliCount(report.colliRilevati);
@@ -458,6 +489,12 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
   const handleDecrementColli = () => {
     setColliCount((prev) => (prev > 0 ? prev - 1 : 0));
     setIsColliManuallyConfirmed(false);
+  };
+
+  const clearDraft = () => {
+    sessionStorage.removeItem(`pod_draft_esito_${consegna.id}`);
+    sessionStorage.removeItem(`pod_draft_colli_${consegna.id}`);
+    sessionStorage.removeItem(`pod_draft_foto_${consegna.id}`);
   };
 
   const handleConfirmSubmit = () => {
@@ -490,8 +527,8 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
     }
 
     if (esito === "parziale") {
-      if (colliCount >= (consegna.colli || 1)) {
-        setValidationError(`Per una consegna parziale, i colli effettivamente consegnati (${colliCount}) devono essere inferiori ai colli previsti dal DDT (${consegna.colli || 1}). Se non ci sono colli mancanti, scegli l'esito 'Consegnato'.`);
+      if (colliCount >= (expectedColli)) {
+        setValidationError(`Per una consegna parziale, i colli effettivamente consegnati (${colliCount}) devono essere inferiori ai colli previsti dal DDT (${expectedColli}). Se non ci sono colli mancanti, scegli l'esito 'Consegnato'.`);
         return;
       }
       if (!fotoConsegna) {
@@ -533,9 +570,10 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
       esito_motivo: esito === "consegnato" ? "Ok" : esitoMotivo,
       esito_note: esitoNote,
       colli_consegnati: esito === "non_consegnato" ? 0 : colliCount,
-      colli_mancanti: esito === "parziale" ? Math.max(0, (consegna.colli || 1) - colliCount) : 0
+      colli_mancanti: esito === "parziale" ? Math.max(0, (expectedColli) - colliCount) : 0
     };
 
+    clearDraft();
     onConfirm(consegna.id, esito === "non_consegnato" ? 0 : colliCount, addressUpdates);
   };
 
@@ -551,7 +589,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
           Scheda Estratta da AI
         </span>
         <button
-          onClick={onReset}
+          onClick={() => { clearDraft(); onReset(); }}
           className="text-xs font-black text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-colors cursor-pointer"
         >
           <RotateCcw className="w-3.5 h-3.5" />
@@ -666,77 +704,95 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
                 </div>
               )}
 
-              {/* Google Maps Actions */}
-              <div className="mt-4 pt-3 border-t border-slate-200/50 flex flex-col gap-2 select-none">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const query = [
-                      ragioneSociale,
-                      via,
-                      cap,
-                      comune,
-                      provincia
-                    ].filter(Boolean).join(", ");
-                    const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
-                    window.open(url, "_blank");
-                  }}
-                  className="w-full py-3 px-4 bg-orange-500 hover:bg-orange-600 active:scale-[0.98] text-white font-black text-xs uppercase rounded-xl flex items-center justify-center gap-2 shadow-md shadow-orange-500/10 cursor-pointer transition-all"
-                >
-                  <Navigation className="w-4 h-4 shrink-0 text-white" />
-                  Apri in Google Maps
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const fullText = [
-                      ragioneSociale,
-                      via,
-                      cap,
-                      comune,
-                      provincia
-                    ].filter(Boolean).join(", ");
-                    
-                    const handleSuccess = () => {
-                      if (triggerToast) {
-                        triggerToast("Indirizzo copiato negli appunti!");
-                      } else {
-                        alert("Indirizzo copiato negli appunti!");
+              {esito !== null ? (
+                /* Completed delivery: show summary instead of navigation buttons */
+                <div className="mt-4 pt-3 border-t border-slate-200/50 space-y-2">
+                  <p className="text-[9px] uppercase font-black text-slate-400 tracking-wider">Riepilogo consegna</p>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                    {oraConsegna && (
+                      <>
+                        <span className="text-slate-500 font-bold">Data</span>
+                        <span className="font-black text-slate-900">{new Date(oraConsegna).toLocaleDateString("it-IT")}</span>
+                        <span className="text-slate-500 font-bold">Ora</span>
+                        <span className="font-black text-slate-900">{new Date(oraConsegna).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}</span>
+                      </>
+                    )}
+                    {consegna.autista_nome && (
+                      <>
+                        <span className="text-slate-500 font-bold">Autista</span>
+                        <span className="font-black text-slate-900 truncate">{consegna.autista_nome}</span>
+                      </>
+                    )}
+                    <span className="text-slate-500 font-bold">Colli</span>
+                    <span className="font-black text-slate-900">{safeColli(consegna.colli) ?? "Da verificare"}</span>
+                  </div>
+                  {(consegna.foto_bolla_url || consegna.foto_consegna_url) && (
+                    <div className="flex gap-2 pt-1">
+                      {consegna.foto_bolla_url && (
+                        <a href={consegna.foto_bolla_url} target="_blank" rel="noreferrer" className="flex-1 min-w-0">
+                          <img src={consegna.foto_bolla_url} alt="Foto DDT" className="w-full h-16 object-cover rounded-xl border border-slate-200" />
+                          <p className="text-[9px] text-center text-slate-500 font-bold mt-0.5">Foto DDT</p>
+                        </a>
+                      )}
+                      {consegna.foto_consegna_url && (
+                        <a href={consegna.foto_consegna_url} target="_blank" rel="noreferrer" className="flex-1 min-w-0">
+                          <img src={consegna.foto_consegna_url} alt="Foto POD" className="w-full h-16 object-cover rounded-xl border border-slate-200" />
+                          <p className="text-[9px] text-center text-slate-500 font-bold mt-0.5">Foto POD</p>
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* Pending delivery: show navigation actions */
+                <div className="mt-4 pt-3 border-t border-slate-200/50 flex flex-col gap-2 select-none">
+                  {onOpenInternalMap ? (
+                    <button
+                      type="button"
+                      onClick={onOpenInternalMap}
+                      className="w-full py-3 px-4 bg-orange-500 hover:bg-orange-600 active:scale-[0.98] text-white font-black text-xs uppercase rounded-xl flex items-center justify-center gap-2 shadow-md shadow-orange-500/10 cursor-pointer transition-all"
+                    >
+                      <MapPin className="w-4 h-4 shrink-0 text-white" />
+                      Vedi su Mappa
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const query = [ragioneSociale, via, cap, comune, provincia].filter(Boolean).join(", ");
+                        window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`, "_blank");
+                      }}
+                      className="w-full py-3 px-4 bg-orange-500 hover:bg-orange-600 active:scale-[0.98] text-white font-black text-xs uppercase rounded-xl flex items-center justify-center gap-2 shadow-md shadow-orange-500/10 cursor-pointer transition-all"
+                    >
+                      <Navigation className="w-4 h-4 shrink-0 text-white" />
+                      Apri in Google Maps
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fullText = [ragioneSociale, via, cap, comune, provincia].filter(Boolean).join(", ");
+                      if (navigator.clipboard?.writeText) {
+                        navigator.clipboard.writeText(fullText).then(() => triggerToast?.("Indirizzo copiato!"));
                       }
-                    };
-                    
-                    if (navigator.clipboard && navigator.clipboard.writeText) {
-                      navigator.clipboard.writeText(fullText)
-                        .then(handleSuccess)
-                        .catch(() => fallbackCopy(fullText));
-                    } else {
-                      fallbackCopy(fullText);
-                    }
-                    
-                    function fallbackCopy(text: string) {
-                      const textArea = document.createElement("textarea");
-                      textArea.value = text;
-                      textArea.style.top = "0";
-                      textArea.style.left = "0";
-                      textArea.style.position = "fixed";
-                      document.body.appendChild(textArea);
-                      textArea.focus();
-                      textArea.select();
-                      try {
-                        document.execCommand('copy');
-                        handleSuccess();
-                      } catch (err) {
-                        console.error(err);
-                      }
-                      document.body.removeChild(textArea);
-                    }
-                  }}
-                  className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 active:scale-[0.98] text-slate-700 font-extrabold text-xs uppercase rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all"
-                >
-                  <Clipboard className="w-3.5 h-3.5 shrink-0 text-slate-500" />
-                  Copia indirizzo
-                </button>
-              </div>
+                    }}
+                    className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 active:scale-[0.98] text-slate-700 font-extrabold text-xs uppercase rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-all"
+                  >
+                    <Clipboard className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                    Copia indirizzo
+                  </button>
+                  {onOpenInternalMap && (
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([ragioneSociale, via, cap, comune, provincia].filter(Boolean).join(", "))}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-center text-[10px] text-slate-400 underline"
+                    >
+                      Apri in Google Maps
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -844,7 +900,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
                   )}
 
                   {/* Discrepancy block as required by Rule #5 (Mantenere valore DDT, chiedere conferma manuale) */}
-                  {visionFeedback.colliRilevati !== (consegna.colli || 1) && (
+                  {visionFeedback.colliRilevati !== (expectedColli) && (
                     <div className="bg-rose-50 border border-rose-200 text-rose-900 rounded-2xl p-4 text-[11px] font-bold leading-relaxed flex flex-col gap-1.5 shadow-sm">
                       <div className="flex items-center gap-1.5 text-rose-800 font-extrabold uppercase text-[11px]">
                         <AlertTriangle className="w-4.5 h-4.5 text-rose-600 animate-pulse shrink-0" />
@@ -853,7 +909,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
                       <div className="grid grid-cols-2 gap-2 mt-1.5 py-1.5 border-y border-rose-200/50 text-center">
                         <div className="text-left pl-1">
                           <span className="text-[9px] text-rose-700/80 uppercase block font-black">Merce Attesa (DDT):</span>
-                          <span className="text-base font-black text-rose-950">{consegna.colli || 1} {(consegna.colli || 1) === 1 ? 'collo' : 'colli'}</span>
+                          <span className="text-base font-black text-rose-950">{expectedColli} {(expectedColli) === 1 ? 'collo' : 'colli'}</span>
                         </div>
                         <div className="text-left border-l border-rose-200/50 pl-3">
                           <span className="text-[9px] text-rose-700/80 uppercase block font-black font-mono">Conta AI Rilevata:</span>
@@ -868,27 +924,27 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
 
                   {/* Complete AI Report Under Photo */}
                   <div className={`rounded-xl p-3.5 border text-xs ${
-                    visionFeedback.colliRilevati === (consegna.colli || 1)
+                    visionFeedback.colliRilevati === (expectedColli)
                       ? "bg-emerald-500/[0.03] border-emerald-200" 
                       : "bg-amber-500/[0.03] border-amber-200"
                   }`}>
                     <div className="flex items-start gap-2 text-left">
-                      {visionFeedback.colliRilevati === (consegna.colli || 1) ? (
+                      {visionFeedback.colliRilevati === (expectedColli) ? (
                         <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
                       ) : (
                         <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                       )}
                       <div className="flex flex-col gap-1 w-full">
                         <span className={`text-[11px] font-extrabold uppercase leading-none ${
-                          visionFeedback.colliRilevati === (consegna.colli || 1) ? "text-emerald-800" : "text-amber-800"
+                          visionFeedback.colliRilevati === (expectedColli) ? "text-emerald-800" : "text-amber-800"
                         }`}>
-                          {visionFeedback.colliRilevati === (consegna.colli || 1) ? "✓ Verifica AI completata con successo" : "⚠️ Corrispondenza non perfetta"}
+                          {visionFeedback.colliRilevati === (expectedColli) ? "✓ Verifica AI completata con successo" : "⚠️ Corrispondenza non perfetta"}
                         </span>
                         
                         <p className="text-[11px] text-slate-700 font-medium leading-normal mt-0.5">
-                          {visionFeedback.colliRilevati === (consegna.colli || 1)
-                            ? `L'AI ha confermato il conteggio esatto del DDT (${consegna.colli} colli).`
-                            : `Discrepanza di ${Math.abs(visionFeedback.colliRilevati - (consegna.colli || 1))} colli tra i documenti e la foto.`
+                          {visionFeedback.colliRilevati === (expectedColli)
+                            ? `L'AI ha confermato il conteggio esatto del DDT (${expectedColli} colli).`
+                            : `Discrepanza di ${Math.abs(visionFeedback.colliRilevati - (expectedColli))} colli tra i documenti e la foto.`
                           }
                         </p>
 
@@ -957,7 +1013,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
               onClick={() => {
                 setEsito("consegnato");
                 setValidationError(null);
-                setColliCount(consegna.colli || 1);
+                setColliCount(expectedColli);
                 setIsColliManuallyConfirmed(false);
               }}
               className={`py-3 px-1 rounded-2xl flex flex-col items-center justify-center gap-1.5 border transition-all text-center cursor-pointer ${
@@ -993,7 +1049,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
               onClick={() => {
                 setEsito("parziale");
                 setValidationError(null);
-                const prevColli = consegna.colli || 1;
+                const prevColli = expectedColli;
                 setColliCount(prevColli > 1 ? prevColli - 1 : 0);
                 setIsColliManuallyConfirmed(false);
               }}
@@ -1085,7 +1141,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
                 <div className="grid grid-cols-3 gap-2 text-center mt-0.5">
                   <div className="bg-white rounded-xl p-2 border border-slate-200/60">
                     <span className="text-[8px] text-slate-400 block font-bold leading-none uppercase">Previsti DDT</span>
-                    <span className="text-sm font-black text-slate-800 mt-1 block">{consegna.colli || 1}</span>
+                    <span className="text-sm font-black text-slate-800 mt-1 block">{expectedColli}</span>
                   </div>
                   <div className="bg-emerald-500/[0.03] rounded-xl p-2 border border-emerald-200">
                     <span className="text-[8px] text-emerald-700 block font-bold leading-none uppercase">Consegnati</span>
@@ -1094,7 +1150,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
                   <div className="bg-rose-500/[0.03] rounded-xl p-2 border border-rose-250">
                     <span className="text-[8px] text-rose-700 block font-bold leading-none uppercase">Mancanti</span>
                     <span className="text-sm font-black text-rose-900 mt-1 block">
-                      {Math.max(0, (consegna.colli || 1) - colliCount)}
+                      {Math.max(0, (expectedColli) - colliCount)}
                     </span>
                   </div>
                 </div>
@@ -1362,7 +1418,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
               </div>
               <div className="font-extrabold text-orange-400 flex items-center gap-1.5 text-xs uppercase tracking-wide mt-1.5">
                 <Package className="w-3.5 h-3.5 shrink-0 text-orange-400 animate-pulse" />
-                {consegna.colli || 1} colli attesi
+                {expectedColli} colli attesi
               </div>
               <div className="border-t border-white/10 pt-1.5 mt-1.5 text-slate-300 font-semibold block uppercase text-[10px]">
                 {via || "Indirizzo N.D."}

@@ -2,26 +2,102 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { ExtractionProvider } from "./provider";
 import { BollaExtraction, BollaExtractionSchema } from "../../types";
 
-export class GeminiExtractionProvider implements ExtractionProvider {
-  private getClient(): GoogleGenAI {
+// ── Circuit breaker ────────────────────────────────────────────────────────
+// Prevents repeated Gemini calls when the 429 quota is exhausted.
+// Module-level: shared across all callers in this process.
+let geminiBlockedUntil = 0;
+
+export function isGeminiBlocked(): boolean {
+  if (Date.now() >= geminiBlockedUntil) {
+    if (geminiBlockedUntil > 0) {
+      console.log("[GEMINI_CIRCUIT_BREAKER] riattivato");
+      geminiBlockedUntil = 0;
+    }
+    return false;
+  }
+  return true;
+}
+
+export function activateCircuitBreaker(durationMs = 60_000): void {
+  geminiBlockedUntil = Date.now() + durationMs;
+  console.warn(`[GEMINI_CIRCUIT_BREAKER] quota esaurita - bloccato per ${durationMs / 1000}s`);
+  console.log("[CB_DEBUG] activate", {
+    geminiBlockedUntil,
+    now: Date.now()
+  });
+}
+
+export class GeminiCircuitOpenError extends Error {
+  constructor() {
+    super("Quota AI temporaneamente esaurita. Riprovare tra 60 secondi.");
+    this.name = "GeminiCircuitOpenError";
+  }
+}
+function getErrorStatus(error: any): number | string | null {
+  return error?.status ?? error?.statusCode ?? error?.httpStatus ?? error?.error?.status ?? null;
+}
+
+function getErrorCode(error: any): number | string | null {
+  return error?.code ?? error?.error?.code ?? null;
+}
+
+function getErrorMessage(error: any): string {
+  return String(error?.message ?? error?.error?.message ?? error ?? "");
+}
+
+function isQuotaError(error: any): boolean {
+  const status = getErrorStatus(error);
+  const code = getErrorCode(error);
+  const message = getErrorMessage(error).toUpperCase();
+  const raw = String(error).toUpperCase();
+  return (
+    Number(status) === 429 ||
+    Number(code) === 429 ||
+    message.includes("RESOURCE_EXHAUSTED") ||
+    message.includes("QUOTA EXCEEDED") ||
+    message.includes("429") ||
+    raw.includes("RESOURCE_EXHAUSTED") ||
+    raw.includes("QUOTA EXCEEDED") ||
+    raw.includes("429")
+  );
+}
+// ──────────────────────────────────────────────────────────────────────────
+
+// Singleton: one HTTP client per process, reused across all scan requests.
+// Avoids TCP connection overhead on every scan.
+let _client: GoogleGenAI | null = null;
+
+function getOrCreateClient(): GoogleGenAI {
+  if (!_client) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       throw new Error(
         "GEMINI_API_KEY environment variable is not defined. Please add it to your secrets via Settings > Secrets."
       );
     }
-    return new GoogleGenAI({
+    _client = new GoogleGenAI({
       apiKey,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build",
-        },
-      },
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
     });
+    console.log("[gemini] client singleton created");
   }
+  return _client;
+}
 
+export class GeminiExtractionProvider implements ExtractionProvider {
   async extract(imageBase64: string, mimeType: string): Promise<BollaExtraction> {
-    const ai = this.getClient();
+    console.log("[CB_DEBUG] extract start", {
+      blocked: isGeminiBlocked(),
+      geminiBlockedUntil,
+      now: Date.now()
+    });
+
+    if (isGeminiBlocked()) {
+      console.log("[GEMINI_CIRCUIT_BREAKER] richiesta bloccata (quota esaurita)");
+      throw new GeminiCircuitOpenError();
+    }
+
+    const ai = getOrCreateClient();
 
     const systemInstruction = `
 Sei un estrattore AI ad alta precisione specializzato nel leggere bolle di consegna (DDT/Bollati di trasporto) per autisti di corriere.
@@ -62,6 +138,15 @@ Restituisci esclusivamente un oggetto JSON che rispetti rigorosamente lo schema 
     };
 
     try {
+      const tGemini0 = Date.now();
+      console.log("[CB_DEBUG] before generateContent", {
+        blocked: isGeminiBlocked()
+      });
+      if (isGeminiBlocked()) {
+        console.log("[GEMINI_CIRCUIT_BREAKER] richiesta bloccata prima di generateContent");
+        throw new GeminiCircuitOpenError();
+      }
+      console.log(`[gemini] call START — model=gemini-3.5-flash mimeType=${mimeType} imageKB=${(imageBase64.length / 1024).toFixed(1)}`);
       const response = await ai.models.generateContent({
         model: "gemini-3.5-flash",
         contents: { parts: [imagePart, textPart] },
@@ -151,17 +236,58 @@ Restituisci esclusivamente un oggetto JSON che rispetti rigorosamente lo schema 
         },
       });
 
+      console.log(`[gemini] call OK — ${Date.now() - tGemini0}ms`);
       const text = response.text;
       if (!text) {
         throw new Error("Empty extraction response from Gemini API.");
       }
 
       const parsed = JSON.parse(text);
-      // Validate schema compliance using Zod
-      return BollaExtractionSchema.parse(parsed);
+      // Validate + normalize at the data-ingress boundary (schema transform).
+      const validated = BollaExtractionSchema.parse(parsed);
+      if (parsed?.colli !== validated.colli) {
+        console.warn(
+          `[gemini] colli normalizzato al confine: raw=${parsed?.colli} → ${validated.colli} ` +
+          `(fuori range 1–999: probabile barcode/numero DDT/seriale letto come colli)`
+        );
+      }
+      return validated;
     } catch (error: any) {
-      console.error("Gemini Extraction Error:", error);
-      throw new Error(`Estrazione fallita: ${error.message || error}`);
+      // Re-throw immediately if already a circuit-open error (from pre-call check, shouldn't happen here)
+      if (error instanceof GeminiCircuitOpenError) throw error;
+
+      const httpStatus = getErrorStatus(error);
+      const grpcCode = getErrorCode(error);
+      const message = getErrorMessage(error);
+      const isQuota = isQuotaError(error);
+
+      console.log("[CB_DEBUG] catch error", {
+        status: httpStatus,
+        code: grpcCode,
+        message: String(message).slice(0, 300),
+        is429: Number(httpStatus) === 429 || Number(grpcCode) === 429,
+        resourceExhausted: String(message).includes("RESOURCE_EXHAUSTED")
+      });
+
+      if (isQuota) {
+        activateCircuitBreaker(60_000);
+        console.warn(`[GEMINI_CIRCUIT_BREAKER] 429/quota rilevato - httpStatus=${httpStatus} grpcCode=${grpcCode} message="${message}"`);
+        throw new GeminiCircuitOpenError();
+      }
+
+      console.error(`[gemini] ERROR - httpStatus=${httpStatus} grpcCode=${grpcCode} message="${message}"`, {
+        stack: error?.stack,
+        details: error?.errorDetails ?? error?.details ?? null,
+        raw: String(error),
+      });
+      const wrapped = new Error(`Estrazione fallita: ${message || error}`);
+      (wrapped as any).geminiHttpStatus = httpStatus;
+      (wrapped as any).geminiCode = grpcCode;
+      throw wrapped;
     }
   }
 }
+
+
+
+

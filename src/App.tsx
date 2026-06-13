@@ -25,17 +25,19 @@ import {
   QrCode,
   Smartphone,
   Send,
-  MessageCircle
+  MessageCircle,
+  RefreshCw
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { ConsegnaRecord, UserSession } from "./types";
-import { ActiveScanner } from "./components/ActiveScanner";
-import { DeliveryCard } from "./components/DeliveryCard";
-import { DeliveryList } from "./components/DeliveryList";
 import { LoadingOverlay } from "./components/LoadingOverlay";
 import { GiroManager } from "./components/GiroManager";
+import { MapView } from "./components/MapView";
 import { OfficeReports } from "./components/OfficeReports";
 import { AdminDashboard } from "./components/AdminDashboard";
+import { PodArchivio } from "./components/PodArchivio";
+import { AdminRegistry } from "./components/AdminRegistry";
+import { AdminOperativo } from "./components/AdminOperativo";
 
 export default function App() {
   // Session details
@@ -43,16 +45,18 @@ export default function App() {
   
   // App operational state
   const [activeRoleTab, setActiveRoleTab] = useState<"autista" | "ufficio">("autista");
-  const [driverSubTab, setDriverSubTab] = useState<"list" | "scan" | "giro">("list");
-  const [adminSubTab, setAdminSubTab] = useState<"scans" | "reports">("scans");
+  const [driverSubTab, setDriverSubTab] = useState<"operativo" | "mappa">(
+    () => (sessionStorage.getItem("driver_sub_tab") as "operativo" | "mappa") || "operativo"
+  );
+  const [adminSubTab, setAdminSubTab] = useState<"dashboard" | "operativo_ai" | "autisti" | "veicoli" | "giri" | "ddt" | "mappa" | "pod" | "anomalie">("dashboard");
   const [activeGiroForDriver, setActiveGiroForDriver] = useState<any | null>(null);
+  const [focusedMapStop, setFocusedMapStop] = useState<{ lat: number | null; lng: number | null; address: string; label: string } | null>(null);
   const [showPhoneQrModal, setShowPhoneQrModal] = useState(false);
   const [qrErrorCount, setQrErrorCount] = useState(0);
 
   const currentOrigin = typeof window !== "undefined" ? window.location.origin : "https://ais-pre-lbxxepxrxlvdi7mg7zvao7-50592675349.europe-west2.run.app";
 
   const [deliveries, setDeliveries] = useState<ConsegnaRecord[]>([]);
-  const [activeSelection, setActiveSelection] = useState<ConsegnaRecord | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [testSampleId, setTestSampleId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -60,6 +64,7 @@ export default function App() {
 
   // Login inputs Autista
   const [username, setUsername] = useState("");
+  const [loginAutisti, setLoginAutisti] = useState<any[]>([]);
   const [pin, setPin] = useState("");
 
   // Login inputs Ufficio
@@ -75,6 +80,8 @@ export default function App() {
       const res = await fetch(`/api/giri/attivo?autistaId=${autistaId}`);
       if (res.ok) {
         const data = await res.json();
+        console.log("[ACTIVE_GIRO_SOURCE] App.tsx checkActiveGiro autistaId:", autistaId);
+        console.log("[ACTIVE_GIRO_PAYLOAD] App.tsx activeGiroForDriver impostato a:", data ? JSON.stringify({ id: data.id, stato: data.stato, targa: data.targa, km_iniziali: data.km_iniziali, giro_principale: data.giro_principale }) : "null");
         setActiveGiroForDriver(data || null);
       }
     } catch {
@@ -84,6 +91,9 @@ export default function App() {
 
   // Initialize and check persistent session
   useEffect(() => {
+    // Remove stale giro-related keys from older app versions (non-user_session keys)
+    ["activeGiro", "giroId", "kmIniziali", "targa", "giro_principale", "giro_secondario", "fascia_giro"]
+      .forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem(k); });
     const saved = localStorage.getItem("user_session");
     if (saved) {
       try {
@@ -97,6 +107,10 @@ export default function App() {
       }
     }
     fetchDeliveries();
+    fetch("/api/autisti")
+      .then((res) => res.ok ? res.json() : [])
+      .then((data) => setLoginAutisti(Array.isArray(data) ? data : []))
+      .catch(() => setLoginAutisti([]));
   }, []);
 
   const fetchDeliveries = async () => {
@@ -126,11 +140,11 @@ export default function App() {
     setErrorMsg(null);
 
     try {
-      const body = activeRoleTab === "autista" 
-        ? { role: "autista", username, pin } 
-        : { role: "ufficio", email, password };
+      const body = activeRoleTab === "autista"
+        ? { role: "autista", autistaId: username, pin }
+        : { email, password };
 
-      const response = await fetch("/api/auth/login", {
+      const response = await fetch(activeRoleTab === "autista" ? "/api/auth/login" : "/api/admin/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
@@ -142,7 +156,14 @@ export default function App() {
       }
 
       // Save user session
-      const parsedSession: UserSession = json;
+      const parsedSession: UserSession = activeRoleTab === "ufficio" && json.admin
+        ? {
+            role: "ufficio",
+            username: json.admin.email,
+            nome: json.admin.nome,
+            token: `token-admin-${json.admin.id}`,
+          }
+        : json;
       localStorage.setItem("user_session", JSON.stringify(parsedSession));
       setCurrentUser(parsedSession);
       triggerToast(`Benvenuto, ${parsedSession.nome}!`);
@@ -164,12 +185,37 @@ export default function App() {
     }
   };
 
+  const clearGiroSession = () => {
+    // Full clear — preserves only user_session so the operator stays logged in
+    const session = localStorage.getItem("user_session");
+    localStorage.clear();
+    sessionStorage.clear();
+    if (session) localStorage.setItem("user_session", session);
+    setActiveGiroForDriver(null);
+  };
+
+  const changeDriverSubTab = (tab: "operativo" | "mappa") => {
+    sessionStorage.setItem("driver_sub_tab", tab);
+    setDriverSubTab(tab);
+  };
+
   const handleLogout = () => {
     localStorage.removeItem("user_session");
+    clearGiroSession();
     setCurrentUser(null);
-    setActiveSelection(null);
     triggerToast("Logout effettuato!");
   };
+
+  // Re-fetch giro state when user returns from Maps/camera without reloading
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && currentUser?.role === "autista" && currentUser?.autistaId) {
+        checkActiveGiro(currentUser.autistaId);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [currentUser]);
 
   const handleScanStart = (sampleId: string | null) => {
     setIsLoading(true);
@@ -178,69 +224,17 @@ export default function App() {
   };
 
   const handleScanSuccess = (newRecord: ConsegnaRecord) => {
+    // Overlay off; GiroManager handles refresh + review modal. The bolla is
+    // auto-linked to the active giro server-side, so just merge it into state.
     setIsLoading(false);
     setTestSampleId(null);
     setDeliveries((prev) => [newRecord, ...prev]);
-    setDriverSubTab("list");
-    triggerToast("Consegna salvata con successo");
   };
 
   const handleScanFailure = (errorText: string) => {
     setIsLoading(false);
     setTestSampleId(null);
     setErrorMsg(errorText);
-  };
-
-  const handleConfirm = async (
-    id: string, 
-    correctedCount: number, 
-    modifiedAddress?: Partial<ConsegnaRecord>
-  ) => {
-    try {
-      const response = await fetch(`/api/consegne/${id}/confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ 
-          count: correctedCount,
-          ...modifiedAddress
-        }),
-      });
-
-      if (!response.ok) {
-        const json = await response.json();
-        throw new Error(json.error || "Impossibile confermare la bolla.");
-      }
-
-      const updated = await response.json();
-      triggerToast("Consegna salvata con successo");
-      setDeliveries((prev) => prev.map((item) => item.id === id ? updated : item));
-      await fetchDeliveries();
-      setDriverSubTab("list");
-      setActiveSelection(null);
-    } catch (err: any) {
-      console.error(err);
-      setErrorMsg(err.message || "Errore durante il salvataggio.");
-    }
-  };
-
-  const handleDeleteDelivery = async (id: string) => {
-    try {
-      const response = await fetch(`/api/consegne/${id}`, {
-        method: "DELETE",
-      });
-
-      if (!response.ok) {
-        const json = await response.json();
-        throw new Error(json.error || "Impossibile eliminare la bolla.");
-      }
-
-      await fetchDeliveries();
-      setActiveSelection(null);
-      triggerToast("Bolla eliminata con successo!");
-    } catch (err: any) {
-      console.error(err);
-      setErrorMsg(err.message || "Errore durante l'eliminazione.");
-    }
   };
 
   const triggerToast = (msg: string) => {
@@ -259,7 +253,10 @@ export default function App() {
       (d.dest_via && d.dest_via.toLowerCase().includes(query)) ||
       (d.dest_comune && d.dest_comune.toLowerCase().includes(query)) ||
       (d.doc_numero && d.doc_numero.toLowerCase().includes(query)) ||
-      (d.vettore && d.vettore.toLowerCase().includes(query))
+      (d.vettore && d.vettore.toLowerCase().includes(query)) ||
+      (d.autista_nome && d.autista_nome.toLowerCase().includes(query)) ||
+      (d.targa && d.targa.toLowerCase().includes(query)) ||
+      (d.giro_principale && d.giro_principale.toLowerCase().includes(query))
     );
   });
 
@@ -387,18 +384,21 @@ export default function App() {
                 <>
                   <div>
                     <label className="text-[10px] uppercase font-bold text-slate-400 tracking-wider block mb-1">
-                      Username Autista
+                      Seleziona Autista *
                     </label>
                     <div className="relative">
                       <User className="absolute left-3 top-3.5 w-4 h-4 text-slate-400" />
-                      <input
-                        type="text"
+                      <select
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
-                        placeholder="Inserisci username"
                         className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-4 py-3 text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-orange-500"
                         required
-                      />
+                      >
+                        <option value="">Seleziona autista</option>
+                        {loginAutisti.map((a) => (
+                          <option key={a.id} value={a.id}>{a.nome}</option>
+                        ))}
+                      </select>
                     </div>
                   </div>
 
@@ -410,18 +410,13 @@ export default function App() {
                       <Lock className="absolute left-3 top-3.5 w-4 h-4 text-slate-400" />
                       <input
                         type="tel"
-                        maxLength={5}
                         value={pin}
                         onChange={(e) => setPin(e.target.value)}
-                        placeholder="Cinque cifre (es: 12345)"
+                        placeholder="PIN personale"
                         className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-4 py-3 text-xs font-bold tracking-widest text-slate-800 focus:outline-none focus:ring-1 focus:ring-orange-500"
                         required
                       />
                     </div>
-                  </div>
-
-                  <div className="bg-orange-50 border border-orange-100 p-3 rounded-2xl text-[11px] text-orange-800">
-                    💡 <strong>Credenziali Prova:</strong> Username: <span className="font-bold underline">fadi</span> | PIN: <span className="font-bold underline">12345</span>
                   </div>
                 </>
               ) : (
@@ -460,9 +455,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="bg-amber-50 border border-amber-100 p-3 rounded-2xl text-[11px] text-amber-800">
-                    🔑 <strong>Credenziali Prova:</strong> Email: <span className="font-bold underline text-slate-800">fenice@logistica.it</span> | PWD: <span className="font-bold text-slate-800 underline">fenice123</span>
-                  </div>
                 </>
               )}
 
@@ -491,18 +483,18 @@ export default function App() {
             </div>
 
             {/* --- Driver Header --- */}
-            <header className="bg-slate-900 text-white pt-8 pb-5 px-6 rounded-b-[2rem] shadow-md relative z-10 select-none">
+            <header className="bg-slate-900 text-white pt-5 pb-3 px-5 rounded-b-[2rem] shadow-md relative z-10 select-none">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <div className="p-1.5 bg-orange-500 rounded-xl">
-                    <Truck className="w-5 h-5 text-white animate-pulse" />
+                <div className="flex items-center gap-2">
+                  <div className="p-1 bg-orange-500 rounded-lg">
+                    <Truck className="w-4 h-4 text-white" />
                   </div>
                   <div className="text-left">
-                    <h1 className="text-base font-black tracking-tight leading-none">
+                    <h1 className="text-sm font-black tracking-tight leading-none">
                       {currentUser.nome}
                     </h1>
-                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-0.5 inline-block">
-                      🚚 Autista Attivo • {activeGiroForDriver ? "Giro in Corso" : "Nessun Giro Aperto"}
+                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest inline-block">
+                      🚚 {activeGiroForDriver ? "Giro in Corso" : "Nessun Giro"}
                     </span>
                   </div>
                 </div>
@@ -543,115 +535,21 @@ export default function App() {
                 </div>
               )}
 
-              {/* STATES FOR THE SCOPE TRANSITION (SCANNER OR CARDS REVIEW) */}
+              {/* OPERATIVO (apertura/giro+scanner+itinerario) e MAPPA: due sole schede */}
               <AnimatePresence mode="wait">
-                {driverSubTab !== "giro" ? (
-                  activeSelection ? (
-                    <motion.div
-                      key="delivery-card-active"
-                      initial={{ opacity: 0, x: 50 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      exit={{ opacity: 0, x: -50 }}
-                    >
-                      <DeliveryCard
-                        consegna={activeSelection}
-                        onConfirm={handleConfirm}
-                        onReset={() => {
-                          setActiveSelection(null);
-                          setErrorMsg(null);
-                        }}
-                        onDelete={handleDeleteDelivery}
-                        autistaNome={currentUser?.nome}
-                        triggerToast={triggerToast}
-                      />
-                    </motion.div>
-                  ) : (
-                    <motion.div
-                      key="scanner-dashboard-active"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      className="space-y-6"
-                    >
-                      {/* Active capture block */}
-                      {driverSubTab === "scan" && !activeGiroForDriver && (
-                        <div className="bg-amber-50 border border-amber-200 rounded-3xl p-5 text-left shadow-sm">
-                          <div className="flex items-start gap-3">
-                            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                            <div className="space-y-3">
-                              <div>
-                                <h3 className="text-sm font-black text-amber-950 uppercase">Apri un giro prima di scansionare</h3>
-                                <p className="text-xs text-amber-800 font-semibold mt-1">
-                                  Ogni bolla deve essere collegata a targa, autista e giro operativo.
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => setDriverSubTab("giro")}
-                                className="px-4 py-2.5 bg-slate-900 text-white rounded-2xl text-xs font-black"
-                              >
-                                Vuoi collegare questa bolla a un nuovo giro?
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {driverSubTab === "scan" && activeGiroForDriver && (
-                        <ActiveScanner
-                          onScanStart={handleScanStart}
-                          onScanSuccess={handleScanSuccess}
-                          onScanFailure={handleScanFailure}
-                          autistaId={currentUser.autistaId}
-                          autistaNome={currentUser.nome}
-                        />
-                      )}
-
-                      {/* Association helper banner */}
-                      {activeGiroForDriver && deliveries.some(d => d.stato === "confermata" && !d.giro_id) && (
-                        <div className="bg-orange-950 text-white p-4 rounded-3xl text-left space-y-2.5 shadow-xl select-none">
-                          <h4 className="text-xs font-black text-orange-400 uppercase tracking-tight">📦 Associa carichi al tuo viaggio attivo</h4>
-                          <p className="text-[11px] text-slate-300 leading-snug">Rilevate bolle confermate pronte. Tecnicamente pronte per essere caricate sul mezzo:</p>
-                          <div className="space-y-1.5 pt-1">
-                            {deliveries.filter(d => d.stato === "confermata" && !d.giro_id).map(df => (
-                              <button
-                                key={df.id}
-                                onClick={async () => {
-                                  try {
-                                    const res = await fetch(`/api/consegne/${df.id}/link-giro`, {
-                                      method: "POST",
-                                      headers: { "Content-Type": "application/json" },
-                                      body: JSON.stringify({ giroId: activeGiroForDriver.id })
-                                    });
-                                    if (res.ok) {
-                                      await fetchDeliveries();
-                                      triggerToast(`Bolla N. ${df.doc_numero} associata!`);
-                                      setDriverSubTab("giro");
-                                    }
-                                  } catch (er) { console.error(er); }
-                                }}
-                                className="w-full text-[10px] font-black uppercase text-left py-2 px-3 bg-slate-900 border border-slate-800 hover:border-orange-500/50 rounded-xl transition-all cursor-pointer flex justify-between items-center text-white"
-                              >
-                                <span className="truncate pr-2">📄 N. {df.doc_numero} {df.dest_ragione_sociale}</span>
-                                <span className="text-orange-400 shrink-0">+ Associa</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Archives listed */}
-                      <DeliveryList
-                        consegne={deliveries}
-                        onSelect={(item) => {
-                          setActiveSelection(item);
-                          setErrorMsg(null);
-                        }}
-                      />
-                    </motion.div>
-                  )
+                {driverSubTab === "mappa" ? (
+                  <motion.div key="mappa-view" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="pb-2">
+                    <h2 className="text-xs font-black uppercase text-slate-400 tracking-wider mb-3">Mappa giro</h2>
+                    <MapView
+                      consegne={activeGiroForDriver ? deliveries.filter(d => d.giro_id === activeGiroForDriver.id) : []}
+                      giroId={activeGiroForDriver?.id ?? null}
+                      autistaId={currentUser.autistaId ?? null}
+                      focusStop={focusedMapStop}
+                    />
+                  </motion.div>
                 ) : (
                   <motion.div
-                    key="giro-sheet-manager"
+                    key="operativo-view"
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                   >
@@ -659,6 +557,7 @@ export default function App() {
                       autistaId={currentUser.autistaId || ""}
                       autistaNome={currentUser.nome}
                       deliveries={deliveries}
+                      initialActiveGiro={activeGiroForDriver}
                       onRefreshDeliveries={async () => {
                         const list = await fetchDeliveries();
                         if (currentUser.autistaId) {
@@ -666,7 +565,15 @@ export default function App() {
                         }
                         return list;
                       }}
+                      onGiroClosed={clearGiroSession}
                       triggerToast={triggerToast}
+                      onScanStart={handleScanStart}
+                      onScanSuccess={handleScanSuccess}
+                      onScanFailure={handleScanFailure}
+                      onNavigateTo={(stop) => {
+                        changeDriverSubTab("mappa");
+                        setFocusedMapStop(stop);
+                      }}
                     />
                   </motion.div>
                 )}
@@ -682,45 +589,29 @@ export default function App() {
             )}
 
             <footer className="absolute bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-2.5 shadow-[0_-10px_30px_rgba(15,23,42,0.08)] sm:rounded-b-[2.5rem]">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveSelection(null);
-                    setDriverSubTab("list");
-                  }}
-                  className={`py-2.5 rounded-2xl text-[11px] font-black transition-all ${
-                    driverSubTab === "list" && !activeSelection ? "bg-slate-900 text-white shadow" : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  Lista
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSelection(null);
-                    setDriverSubTab("scan");
-                  }}
-                  className={`py-2.5 rounded-2xl text-[11px] font-black transition-all ${
-                    driverSubTab === "scan" && !activeSelection ? "bg-orange-500 text-white shadow" : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  Scanner
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveSelection(null);
-                    setDriverSubTab("giro");
+                    changeDriverSubTab("operativo");
                     if (currentUser.autistaId) {
                       checkActiveGiro(currentUser.autistaId);
                     }
                   }}
                   className={`py-2.5 rounded-2xl text-[11px] font-black transition-all ${
-                    driverSubTab === "giro" ? "bg-slate-900 text-white shadow" : "bg-slate-100 text-slate-600"
+                    driverSubTab === "operativo" ? "bg-slate-900 text-white shadow" : "bg-slate-100 text-slate-600"
                   }`}
                 >
-                  Giro
+                  Operativo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => changeDriverSubTab("mappa")}
+                  className={`py-2.5 rounded-2xl text-[11px] font-black transition-all ${
+                    driverSubTab === "mappa" ? "bg-emerald-600 text-white shadow" : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  Mappa
                 </button>
               </div>
             </footer>
@@ -733,7 +624,7 @@ export default function App() {
             key="ufficio-role"
             initial={{ opacity: 0, y: 15 }}
             animate={{ opacity: 1, y: 0 }}
-            className="w-full max-w-7xl mx-auto bg-slate-900 border border-slate-800 rounded-[2.5rem] shadow-2xl overflow-hidden flex flex-col min-h-[780px]"
+            className="w-full max-w-7xl mx-auto bg-slate-900 border border-slate-800 rounded-[2.5rem] shadow-2xl flex flex-col min-h-[780px]"
           >
             {/* Header console bar */}
             <header className="bg-slate-950 border-b border-slate-800/80 px-6 py-5 flex items-center justify-between">
@@ -760,6 +651,20 @@ export default function App() {
                   <span>Prova su Telefono (QR)</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearGiroSession();
+                    // Force full React re-render to ensure no stale state survives
+                    window.location.reload();
+                  }}
+                  className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer border border-slate-700 active:scale-95"
+                  title="Pulisce localStorage/sessionStorage del giro senza toccare il database"
+                >
+                  <RefreshCw className="w-4 h-4 shrink-0" />
+                  <span>Reset sessione locale</span>
+                </button>
+
                 <div className="hidden md:flex items-center gap-2 bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-800">
                   <div className="w-2.5 h-2.5 bg-green-500 rounded-full animate-pulse" />
                   <span className="text-[10px] font-black tracking-wider uppercase text-green-400">Database connesso</span>
@@ -776,40 +681,41 @@ export default function App() {
             </header>
 
             {/* Sub Tabs controller selection */}
-            <div className="bg-slate-950 px-6 py-3 border-b border-slate-850 flex items-center gap-4 select-none">
-              <button
-                type="button"
-                onClick={() => setAdminSubTab("scans")}
-                className={`py-2 px-4 rounded-xl text-xs font-black tracking-wide transition-all cursor-pointer ${
-                  adminSubTab === "scans" 
-                    ? "bg-slate-900 border border-slate-800 text-white" 
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                📊 Bacheca Scanner DDT
-              </button>
-              
-              <button
-                type="button"
-                onClick={() => setAdminSubTab("reports")}
-                className={`py-2 px-4 rounded-xl text-xs font-black tracking-wide transition-all cursor-pointer ${
-                  adminSubTab === "reports" 
-                    ? "bg-slate-900 border border-slate-800 text-white" 
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                📈 Reportistica & Incidenti (KPI)
-              </button>
+            <div className="bg-slate-950 px-6 py-3 border-b border-slate-850 flex items-center gap-2 select-none overflow-x-auto">
+              {([
+                ["dashboard", "Dashboard"],
+                ["operativo_ai", "Operativo AI"],
+                ["autisti", "Autisti"],
+                ["veicoli", "Veicoli"],
+                ["giri", "Giri Giornalieri"],
+                ["ddt", "DDT"],
+                ["mappa", "Mappa Live"],
+                ["pod", "Archivio POD"],
+                ["anomalie", "Anomalie"],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setAdminSubTab(key)}
+                  className={`py-2 px-4 rounded-xl text-xs font-black tracking-wide transition-all cursor-pointer whitespace-nowrap ${
+                    adminSubTab === key
+                      ? "bg-slate-900 border border-slate-800 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
 
             <AnimatePresence mode="wait">
-              {adminSubTab === "scans" ? (
+              {adminSubTab === "dashboard" || adminSubTab === "mappa" ? (
                 <motion.div
                   key="admin-scans-panel"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  className="flex-1 flex flex-col font-sans"
+                  className="font-sans"
                 >
                   <AdminDashboard
                     deliveries={deliveries}
@@ -817,15 +723,41 @@ export default function App() {
                     onAdminSearchChange={setAdminSearch}
                   />
                 </motion.div>
+              ) : adminSubTab === "operativo_ai" || adminSubTab === "ddt" ? (
+                <motion.div key="admin-operativo-ai-panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="font-sans">
+                  <AdminOperativo />
+                </motion.div>
+              ) : adminSubTab === "autisti" ? (
+                <motion.div key="admin-autisti-panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="font-sans">
+                  <AdminRegistry section="autisti" />
+                </motion.div>
+              ) : adminSubTab === "veicoli" ? (
+                <motion.div key="admin-veicoli-panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="font-sans">
+                  <AdminRegistry section="veicoli" />
+                </motion.div>
+              ) : adminSubTab === "giri" ? (
+                <motion.div key="admin-giri-panel" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="font-sans">
+                  <AdminRegistry section="giri" />
+                </motion.div>
+              ) : adminSubTab === "pod" ? (
+                <motion.div
+                  key="admin-pod-panel"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="font-sans"
+                >
+                  <PodArchivio />
+                </motion.div>
               ) : (
                 <motion.div
                   key="admin-reports-panel"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  className="flex-1 p-6"
+                  className="p-6"
                 >
-                  <OfficeReports onBackToQueue={() => setAdminSubTab("scans")} />
+                  <OfficeReports onBackToQueue={() => setAdminSubTab("ddt")} />
                 </motion.div>
               )}
             </AnimatePresence>
@@ -899,8 +831,8 @@ export default function App() {
                     <li>Fai tap sul link per aprire l'applicazione nel browser mobile.</li>
                     <li>Scegli l'accesso come <strong className="text-orange-400">Autista (Mobile)</strong> usando:
                       <div className="mt-1 pl-4 border-l border-orange-500/30 text-slate-400">
-                        • Username: <code className="bg-slate-900 px-1 py-0.5 rounded text-white font-black">fadi</code><br/>
-                        • PIN: <code className="bg-slate-900 px-1 py-0.5 rounded text-white font-black">12345</code>
+                        • Seleziona il tuo nome dall'elenco autisti<br/>
+                        • Inserisci il PIN configurato dall'Area Admin
                       </div>
                     </li>
                     <li>Divertiti a fare foto e testare lo <strong>Scanner con Intelligenza Artificiale</strong> direttamente con la fotocamera del tuo cellulare reale!</li>
