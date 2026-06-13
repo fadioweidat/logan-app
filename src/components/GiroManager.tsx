@@ -915,15 +915,26 @@ export function GiroManager({
       : "N.D.";
     const statoLabel = (d: ConsegnaRecord) => {
       const s = d.esito || d.stato;
-      if (s === "consegnato") return "✅";
+      if (s === "consegnato") return d.tipo_stop === "pickup" ? "📥" : "✅";
       if (s === "non_consegnato") return "❌";
       if (s === "parziale") return "⚠️";
       if (s === "anomalia") return "🔴";
       return "⬜";
     };
+
+    const deliveryItems = activeTourDeliveries.filter(d => d.tipo_stop !== "pickup");
+    const pickupItems = activeTourDeliveries.filter(d => d.tipo_stop === "pickup");
+    const consegneOK = deliveryItems.filter(d => isDeliveryClosed(d) && (d.esito || "consegnato") === "consegnato").length;
+    const consegneManc = deliveryItems.filter(d => isDeliveryClosed(d) && d.esito === "non_consegnato").length;
+    const consegneParz = deliveryItems.filter(d => isDeliveryClosed(d) && d.esito === "parziale").length;
+    const ritiriOK = pickupItems.filter(d => isDeliveryClosed(d) && (d.esito || "consegnato") === "consegnato").length;
+    const ritiriManc = pickupItems.filter(d => isDeliveryClosed(d) && d.esito === "non_consegnato").length;
+
     const righeConsegne = activeTourDeliveries.map((d, i) =>
-      `${i + 1}. ${statoLabel(d)} ${d.doc_numero || "—"} — ${d.dest_ragione_sociale || "—"}`
+      `${i + 1}. ${statoLabel(d)} ${d.tipo_stop === "pickup" ? "[RITIRO]" : ""} ${d.doc_numero || "—"} — ${d.dest_ragione_sociale || "—"}`.trim()
     );
+
+    const hasPickup = pickupItems.length > 0;
     return [
       `📦 REPORT FINE GIRO — ${new Date().toLocaleDateString("it-IT")}`,
       `━━━━━━━━━━━━━━━━━━━━━━━`,
@@ -934,10 +945,9 @@ export function GiroManager({
       `Ora inizio: ${oraInizio ? new Date(oraInizio).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" }) : "N.D."}`,
       `Ora fine: ${new Date(oraFine).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}`,
       ``,
-      `DDT assegnati: ${totalDeliveriesCount}`,
-      `Consegnati: ${completedDeliveriesCount}`,
-      `Mancati: ${missedDeliveriesCount}`,
-      `Parziali: ${partialDeliveriesCount}`,
+      `Stop totali: ${totalDeliveriesCount}`,
+      `Consegne OK: ${consegneOK} / Mancate: ${consegneManc} / Parz.: ${consegneParz}`,
+      ...(hasPickup ? [`Ritiri OK: ${ritiriOK} / Mancati: ${ritiriManc}`] : []),
       ``,
       `Colli totali: ${totalColliAttivi}`,
       `Colli consegnati: ${deliveredColliCount}`,
@@ -983,10 +993,15 @@ export function GiroManager({
         durata_minuti: durataMinuti,
       },
       consegne: {
-        assegnate: totalDeliveriesCount,
-        consegnate: completedDeliveriesCount,
-        mancate: missedDeliveriesCount,
-        parziali: partialDeliveriesCount,
+        assegnate: activeTourDeliveries.filter(d => d.tipo_stop !== "pickup").length,
+        consegnate: activeTourDeliveries.filter(d => d.tipo_stop !== "pickup" && isDeliveryClosed(d) && (d.esito || "consegnato") === "consegnato").length,
+        mancate: activeTourDeliveries.filter(d => d.tipo_stop !== "pickup" && isDeliveryClosed(d) && d.esito === "non_consegnato").length,
+        parziali: activeTourDeliveries.filter(d => d.tipo_stop !== "pickup" && isDeliveryClosed(d) && d.esito === "parziale").length,
+      },
+      ritiri: {
+        assegnati: activeTourDeliveries.filter(d => d.tipo_stop === "pickup").length,
+        effettuati: activeTourDeliveries.filter(d => d.tipo_stop === "pickup" && isDeliveryClosed(d) && (d.esito || "consegnato") === "consegnato").length,
+        mancati: activeTourDeliveries.filter(d => d.tipo_stop === "pickup" && isDeliveryClosed(d) && d.esito === "non_consegnato").length,
       },
       colli: {
         totali: totalColliAttivi,
@@ -1003,10 +1018,11 @@ export function GiroManager({
       },
       dettaglio_consegne: activeTourDeliveries.map((d, idx) => ({
         n: idx + 1,
+        tipo: d.tipo_stop === "pickup" ? "ritiro" : "consegna",
         consegna_id: d.id,
         ddt: d.doc_numero || null,
         cliente: d.dest_ragione_sociale || null,
-        indirizzo: [d.dest_via, d.dest_cap, d.dest_comune].filter(Boolean).join(", ") || null,
+        indirizzo: [d.dest_via, `${d.dest_cap || ""} ${d.dest_comune || ""} ${d.dest_provincia ? `(${d.dest_provincia})` : ""}`.trim()].filter(Boolean).join(", ") || null,
         colli: safeColli(d.colli),
         stato: d.esito || d.stato || null,
         foto_bolla_url: d.foto_bolla_url || null,
@@ -1593,11 +1609,22 @@ export function GiroManager({
                           </span>
 
                           <div className="flex-1 min-w-0">
-                            <div className="font-black text-slate-900 text-[11px] uppercase truncate leading-tight">
-                              {delivery.dest_ragione_sociale || "Cliente N.D."}
+                            <div className="flex items-center gap-1.5 mb-0.5">
+                              {delivery.tipo_stop === "pickup" ? (
+                                <span className="text-[9px] font-black bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded uppercase">
+                                  📥 RITIRO
+                                </span>
+                              ) : (
+                                <span className="text-[9px] font-black bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded uppercase">
+                                  📦 CONSEGNA
+                                </span>
+                              )}
                             </div>
-                            {delivery.mittente && (
-                              <div className="text-[10px] text-slate-400 font-semibold truncate">
+                            <div className="font-black text-slate-900 text-[11px] uppercase truncate leading-tight">
+                              {delivery.dest_ragione_sociale || (delivery.tipo_stop === "pickup" ? "Mittente N.D." : "Cliente N.D.")}
+                            </div>
+                            {delivery.mittente && delivery.tipo_stop !== "pickup" && (
+                              <div className="text-[10px] text-slate-400 font-semibold truncate mt-0.5">
                                 🏢 {delivery.mittente}
                               </div>
                             )}
@@ -1632,7 +1659,12 @@ export function GiroManager({
                             {/* Indirizzo */}
                             <div className="text-xs text-slate-700">
                               <div className="font-bold text-slate-400 text-[9px] uppercase mb-0.5">Indirizzo</div>
-                              <div>{[delivery.dest_via, delivery.dest_cap, delivery.dest_comune || delivery.dest_citta].filter(Boolean).join(", ") || "N.D."}</div>
+                              <div className="whitespace-pre-line font-medium leading-snug">
+                                {[
+                                  delivery.dest_via,
+                                  `${delivery.dest_cap || ""} ${delivery.dest_comune || delivery.dest_citta || ""} ${delivery.dest_provincia ? `(${delivery.dest_provincia})` : ""}`.trim()
+                                ].filter(Boolean).join("\n") || "N.D."}
+                              </div>
                             </div>
 
                             {/* DDT + Colli */}

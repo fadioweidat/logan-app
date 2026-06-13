@@ -581,9 +581,11 @@ async function startServer() {
         foto_consegna_url: null,
         geo_consegna: null,
         ora_consegna: null,
+        tipo_stop: "delivery" as const,
       };
 
       const consegna = await ConsegneRepository.insert(recordToInsert);
+      console.log("[TIPO_STOP_INSERT] consegna:", consegna.id, "tipo_stop: delivery sorgente: documenti/upload");
       const { data: estrazione, error: extractionError } = await sb.from("estrazioni_ai").insert([{
         documento_id: documento.id,
         consegna_id: consegna.id,
@@ -745,8 +747,10 @@ async function startServer() {
         foto_consegna_url: null,
         geo_consegna: null,
         ora_consegna: null,
+        tipo_stop: "delivery" as const,
       });
 
+      console.log("[TIPO_STOP_INSERT] consegna:", consegna.id, "tipo_stop: delivery sorgente: documenti/riestrai");
       const { data: estrazione, error: extractionError } = await sb.from("estrazioni_ai").insert([{
         documento_id: documento.id,
         consegna_id: consegna.id,
@@ -952,6 +956,8 @@ async function startServer() {
         createdGiri.push(activeGiro);
 
         for (const stop of giro.stops) {
+          const stopTipoStop: "delivery" | "pickup" =
+            stop.tipo_stop === "pickup" ? "pickup" : "delivery";
           const { data: updatedDelivery, error: deliveryError } = await sb.from("consegne").update({
             giro_id: activeGiro.id,
             autista_id: giro.autista_id,
@@ -961,8 +967,10 @@ async function startServer() {
             stato: "da_fare",
             validation_status: "validata",
             ordine_percorso: stop.ordine,
+            ...(stop.tipo_stop ? { tipo_stop: stopTipoStop } : {}),
           }).eq("id", stop.consegna_id).select().single();
           if (deliveryError) throw deliveryError;
+          console.log("[TIPO_STOP_APPROVA_GIRO] consegna:", updatedDelivery.id, "tipo_stop:", updatedDelivery.tipo_stop ?? "(invariato)");
           await ensureGiroStopForConsegna(updatedDelivery);
         }
       }
@@ -1330,10 +1338,32 @@ async function startServer() {
     try {
       const sb = requireDb(res);
       if (!sb) return;
-      let query = sb.from("autisti").select("id, nome, username, pin_hash, attivo, created_at").order("nome");
+      
+      let query = sb.from("autisti").select("id, nome, username, pin_hash, attivo, created_at, telefono").order("nome");
       if (req.query.all !== "1") query = query.eq("attivo", true);
+      
       const { data, error } = await query;
-      if (error) return res.status(500).json({ error: error.message });
+      
+      if (error && error.message && error.message.includes("telefono")) {
+        // Fallback se la colonna telefono non esiste nel database
+        let q2 = sb.from("autisti").select("id, nome, username, pin_hash, attivo, created_at").order("nome");
+        if (req.query.all !== "1") q2 = q2.eq("attivo", true);
+        const { data: data2, error: err2 } = await q2;
+        if (err2) return res.status(500).json({ error: err2.message });
+        
+        return res.json((data2 || []).map((a: any) => ({
+          id: a.id,
+          nome: a.nome,
+          username: a.username || null,
+          pin: a.pin_hash ?? "",
+          attivo: a.attivo,
+          created_at: a.created_at || null,
+          telefono: null,
+        })));
+      } else if (error) {
+        return res.status(500).json({ error: error.message });
+      }
+
       return res.json((data || []).map((a: any) => ({
         id: a.id,
         nome: a.nome,
@@ -1341,7 +1371,7 @@ async function startServer() {
         pin: a.pin_hash ?? "",
         attivo: a.attivo,
         created_at: a.created_at || null,
-        telefono: null,
+        telefono: a.telefono || null,
       })));
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
@@ -1352,13 +1382,41 @@ async function startServer() {
     try {
       const sb = requireDb(res);
       if (!sb) return;
+      
       const { nome, telefono, pin, attivo = true } = req.body;
       if (!nome || !pin) return res.status(400).json({ error: "Nome e PIN sono obbligatori." });
-      const username = String(req.body.username || nome).trim().toLowerCase().replace(/\s+/g, ".");
-      const payload = { nome: String(nome).trim(), username, pin_hash: String(pin), attivo: Boolean(attivo) };
-      const { data, error } = await sb.from("autisti").insert([payload]).select("id, nome, username, pin_hash, attivo, created_at").single();
-      if (error) return res.status(500).json({ error: error.message });
-      return res.status(201).json({ ...data, pin: data.pin_hash ?? "", telefono: null });
+      
+      const username = String(nome).trim().toLowerCase().replace(/\s+/g, ".");
+      
+      // Controllo duplicato su username in fase di creazione (case-insensitive in DB se necessario, o per esatta corrispondenza lower)
+      const { data: dup } = await sb.from("autisti").select("id").eq("username", username).maybeSingle();
+      if (dup) {
+         return res.status(400).json({ error: "Autista già esistente. Usa modifica invece di crearne uno nuovo." });
+      }
+
+      const payload: any = { 
+        nome: String(nome).trim(), 
+        username, 
+        pin_hash: String(pin), 
+        attivo: Boolean(attivo) 
+      };
+      
+      if (telefono !== undefined && telefono !== null) {
+         payload.telefono = String(telefono).trim();
+      }
+
+      const { data, error } = await sb.from("autisti").insert([payload]).select("id, nome, username, pin_hash, attivo, created_at, telefono").maybeSingle();
+      
+      if (error && error.message && error.message.includes("telefono")) {
+          delete payload.telefono;
+          const { data: dataRetry, error: errRetry } = await sb.from("autisti").insert([payload]).select("id, nome, username, pin_hash, attivo, created_at").single();
+          if (errRetry) return res.status(500).json({ error: errRetry.message });
+          return res.status(201).json({ ...dataRetry, pin: dataRetry.pin_hash ?? "", telefono: null });
+      } else if (error) {
+          return res.status(500).json({ error: error.message });
+      }
+
+      return res.status(201).json({ ...data, pin: data.pin_hash ?? "", telefono: data.telefono || null });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
     }
@@ -1368,17 +1426,67 @@ async function startServer() {
     try {
       const sb = requireDb(res);
       if (!sb) return;
-      const updates: any = {};
-      ["nome", "username", "attivo"].forEach((key) => {
-        if (req.body[key] !== undefined) updates[key] = req.body[key];
-      });
-      if (req.body.pin !== undefined) {
-        updates.pin_hash = String(req.body.pin);
+      
+      console.log("[AUTISTA_UPDATE_REQUEST]", { id: req.params.id, body: req.body });
+
+      const { data: existing, error: errFetch } = await sb.from("autisti").select("*").eq("id", req.params.id).single();
+      if (errFetch || !existing) {
+        console.error("[AUTISTA_UPDATE_ERROR] Autista non trovato:", errFetch?.message);
+        return res.status(404).json({ error: "Autista non trovato." });
       }
-      const { data, error } = await sb.from("autisti").update(updates).eq("id", req.params.id).select("id, nome, username, pin_hash, attivo, created_at").single();
-      if (error) return res.status(500).json({ error: error.message });
-      return res.json({ ...data, pin: data.pin_hash ?? "", telefono: null });
+
+      const updates: any = {};
+      
+      if (req.body.nome !== undefined) {
+        updates.nome = String(req.body.nome).trim();
+        const newUsername = updates.nome.toLowerCase().replace(/\s+/g, ".");
+        if (newUsername !== existing.username) {
+          const { data: dup } = await sb.from("autisti").select("id").eq("username", newUsername).neq("id", req.params.id).maybeSingle();
+          if (dup) {
+            return res.status(400).json({ error: "Autista già esistente con questo nome." });
+          }
+          updates.username = newUsername;
+        }
+      }
+
+      if (req.body.attivo !== undefined) updates.attivo = Boolean(req.body.attivo);
+      if (req.body.pin !== undefined && String(req.body.pin).trim() !== "") {
+        updates.pin_hash = String(req.body.pin).trim();
+      }
+
+      // Gestione telefono robusta: se presente nel body, salva sempre (stringa vuota → NULL)
+      if (req.body.telefono !== undefined) {
+        const tel = String(req.body.telefono).trim();
+        updates.telefono = tel === "" ? null : tel;
+      }
+
+      console.log("[AUTISTA_UPDATE_PAYLOAD]", { id: req.params.id, updates });
+
+      // Esegui UPDATE separato dalla SELECT per evitare che errori nella SELECT annullino l'UPDATE
+      const { error: updateError } = await sb.from("autisti").update(updates).eq("id", req.params.id);
+      
+      if (updateError) {
+        console.error("[AUTISTA_UPDATE_DB_ERROR]", updateError.message, updateError);
+        return res.status(500).json({ error: updateError.message });
+      }
+
+      // Rileggi il record aggiornato
+      const { data: refreshed, error: fetchError } = await sb
+        .from("autisti")
+        .select("id, nome, username, pin_hash, attivo, created_at, telefono")
+        .eq("id", req.params.id)
+        .single();
+
+      if (fetchError || !refreshed) {
+        console.error("[AUTISTA_UPDATE_FETCH_ERROR]", fetchError?.message);
+        return res.json({ id: req.params.id, ...existing, ...updates, pin: updates.pin_hash ?? existing.pin_hash ?? "" });
+      }
+
+      console.log("[AUTISTA_UPDATE_DB]", { id: refreshed.id, nome: refreshed.nome, telefono: refreshed.telefono, attivo: refreshed.attivo });
+
+      return res.json({ ...refreshed, pin: refreshed.pin_hash ?? "" });
     } catch (err: any) {
+      console.error("[AUTISTA_UPDATE_EXCEPTION]", err.message);
       return res.status(500).json({ error: err.message });
     }
   });
@@ -1845,11 +1953,13 @@ async function startServer() {
         stato: "da_confermare" as const,
         foto_consegna_url: null,
         geo_consegna: null,
-        ora_consegna: null
+        ora_consegna: null,
+        tipo_stop: "delivery" as const,
       };
 
       const savedRecord = await ConsegneRepository.insert(newRecord);
       console.log("Saved delivery record (geocoding pending):", savedRecord.id);
+      console.log("[TIPO_STOP_INSERT] consegna:", savedRecord.id, "tipo_stop: delivery sorgente: scanner-autista");
 
       // Respond immediately — client shows "DDT salvato, geocoding in corso"
       res.json({ ...savedRecord, geocodingPending: true });
@@ -3021,6 +3131,11 @@ Restituisci solo un JSON strutturato conforme allo schema richiesto.`;
         autistaNome,
       } = req.body;
 
+      const tipoStop: "delivery" | "pickup" =
+        req.body?.tipo_stop === "pickup" || req.body?.tipoStop === "pickup"
+          ? "pickup"
+          : "delivery";
+
       if (!dest_ragione_sociale?.trim()) {
         return res.status(400).json({ error: "Il campo Destinatario è obbligatorio." });
       }
@@ -3065,9 +3180,11 @@ Restituisci solo un JSON strutturato conforme allo schema richiesto.`;
         foto_consegna_url: null,
         geo_consegna: null,
         ora_consegna: null,
+        tipo_stop: tipoStop,
       };
 
       const savedRecord = await ConsegneRepository.insert(newRecord);
+      console.log("[TIPO_STOP_MANUALE] consegna:", savedRecord.id, "tipo_stop:", tipoStop);
       await ensureGiroStopForConsegna(savedRecord);
       return res.json(savedRecord);
     } catch (err: any) {

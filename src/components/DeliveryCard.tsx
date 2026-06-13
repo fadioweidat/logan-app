@@ -629,12 +629,12 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
       {/* DETAILED INFORMATION REVIEW BOARD */}
       <div className="flex flex-col gap-4">
         
-        {/* FIELD 1: DESTINAZIONE MERCI (📍 HIGH VISIBILITY DOMINANCE) */}
+        {/* FIELD 1: DESTINAZIONE MERCI O MITTENTE (📍 HIGH VISIBILITY DOMINANCE) */}
         <div className="bg-slate-50 border border-slate-100 rounded-3xl p-4 md:p-5 flex flex-col gap-2.5 text-left shadow-sm relative">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-slate-500 font-bold text-[10px] uppercase tracking-wider">
               <MapPin className="w-4 h-4 text-orange-500" />
-              📍 Destinazione Merce
+              {consegna.tipo_stop === "pickup" ? "📍 Mittente / Luogo Ritiro" : "📍 Destinazione Merce"}
             </div>
             <button
               onClick={() => setIsAddrEditing(!isAddrEditing)}
@@ -705,9 +705,11 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
               )}
 
               {esito !== null ? (
-                /* Completed delivery: show summary instead of navigation buttons */
+                /* Completed delivery/pickup: show summary instead of navigation buttons */
                 <div className="mt-4 pt-3 border-t border-slate-200/50 space-y-2">
-                  <p className="text-[9px] uppercase font-black text-slate-400 tracking-wider">Riepilogo consegna</p>
+                  <p className="text-[9px] uppercase font-black text-slate-400 tracking-wider">
+                    {consegna.tipo_stop === "pickup" ? "Riepilogo ritiro" : "Riepilogo consegna"}
+                  </p>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
                     {oraConsegna && (
                       <>
@@ -989,7 +991,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
           <div className="flex items-center justify-between">
             <span className="text-[10px] uppercase font-black text-slate-500 tracking-wider flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-orange-500" />
-              Esito Consegna (Obbligatorio)
+              {consegna.tipo_stop === "pickup" ? "Esito Ritiro (Obbligatorio)" : "Esito Consegna (Obbligatorio)"}
             </span>
             {esito ? (
               <span className={`text-[9px] font-black uppercase px-2.5 py-0.5 rounded-full select-none ${
@@ -997,7 +999,8 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
                 esito === "non_consegnato" ? "bg-rose-100 text-rose-800" :
                 "bg-amber-100 text-amber-800 animate-pulse"
               }`}>
-                {esito === "consegnato" ? "CONSEGNATO" : esito === "non_consegnato" ? "NON CONSEGNATO" : "PARZIALE"}
+                {esito === "consegnato" ? (consegna.tipo_stop === "pickup" ? "RITIRATO" : "CONSEGNATO") : 
+                 esito === "non_consegnato" ? (consegna.tipo_stop === "pickup" ? "NON RITIRATO" : "NON CONSEGNATO") : "PARZIALE"}
               </span>
             ) : (
               <span className="bg-slate-100 text-slate-600 text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-full animate-bounce">
@@ -1023,7 +1026,9 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
               }`}
             >
               <CheckCircle2 className="w-5 h-5 shrink-0" />
-              <span className="text-[9px] uppercase tracking-tighter font-black">Consegnato</span>
+              <span className="text-[9px] uppercase tracking-tighter font-black">
+                {consegna.tipo_stop === "pickup" ? "Ritirato" : "Consegnato"}
+              </span>
             </button>
 
             <button
@@ -1041,7 +1046,9 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
               }`}
             >
               <X className="w-5 h-5 shrink-0" />
-              <span className="text-[9px] uppercase tracking-tighter font-black">Non Conseg.</span>
+              <span className="text-[9px] uppercase tracking-tighter font-black">
+                {consegna.tipo_stop === "pickup" ? "Non Ritir." : "Non Conseg."}
+              </span>
             </button>
 
             <button
@@ -1104,13 +1111,26 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs focus:ring-1 focus:ring-orange-500 focus:outline-none focus:bg-white font-bold text-slate-800"
                 >
                   <option value="">Seleziona un motivo...</option>
-                  <option value="Cliente chiuso">Cliente chiuso</option>
-                  <option value="Cliente assente">Cliente assente</option>
-                  <option value="Indirizzo errato">Indirizzo errato</option>
-                  <option value="Merce rifiutata">Merce rifiutata</option>
-                  <option value="Accesso non possibile">Accesso non possibile</option>
-                  <option value="Mancanza tempo">Mancanza tempo</option>
-                  <option value="Altro">Altro (Nota obbligatoria)</option>
+                  {consegna.tipo_stop === "pickup" ? (
+                    <>
+                      <option value="Cliente assente">Cliente assente</option>
+                      <option value="Merce non pronta">Merce non pronta</option>
+                      <option value="Rifiutato">Rifiutato</option>
+                      <option value="Indirizzo errato">Indirizzo errato</option>
+                      <option value="Telefono irraggiungibile">Telefono irraggiungibile</option>
+                      <option value="Altro">Altro (Nota obbligatoria)</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="Cliente chiuso">Cliente chiuso</option>
+                      <option value="Cliente assente">Cliente assente</option>
+                      <option value="Indirizzo errato">Indirizzo errato</option>
+                      <option value="Merce rifiutata">Merce rifiutata</option>
+                      <option value="Accesso non possibile">Accesso non possibile</option>
+                      <option value="Mancanza tempo">Mancanza tempo</option>
+                      <option value="Altro">Altro (Nota obbligatoria)</option>
+                    </>
+                  )}
                 </select>
               </div>
 
@@ -1344,7 +1364,7 @@ export function DeliveryCard({ consegna, onConfirm, onReset, onDelete, autistaNo
           className="w-full py-4 px-6 bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-black rounded-2xl flex items-center justify-center gap-3 shadow-lg shadow-orange-500/20 text-md cursor-pointer transition-all"
         >
           <Check className="w-6 h-6 text-white shrink-0" />
-          Conferma & Chiudi DDT
+          {consegna.tipo_stop === "pickup" ? "Conferma & Chiudi Ritiro" : "Conferma & Chiudi DDT"}
         </button>
 
         {onDelete && (

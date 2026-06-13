@@ -313,9 +313,11 @@ export function AdminDashboard({ deliveries, adminSearch, onAdminSearchChange }:
   // CONTROLLO 2 — statistiche operative calcolate sulla STESSA sorgente della tabella
   const opStats = {
     total: operativeDeliveries.length,
-    consegnati: operativeDeliveries.filter((d) => isClosed(d) && (d.esito || "consegnato") === "consegnato").length,
+    consegnati: operativeDeliveries.filter((d) => isClosed(d) && (d.esito || "consegnato") === "consegnato" && d.tipo_stop !== "pickup").length,
+    ritiri_effettuati: operativeDeliveries.filter((d) => isClosed(d) && (d.esito || "consegnato") === "consegnato" && d.tipo_stop === "pickup").length,
     parziali: operativeDeliveries.filter((d) => d.esito === "parziale").length,
-    anomalie: operativeDeliveries.filter((d) => d.stato === "anomalia" || d.esito === "non_consegnato").length,
+    anomalie: operativeDeliveries.filter((d) => (d.stato === "anomalia" || d.esito === "non_consegnato") && d.tipo_stop !== "pickup").length,
+    ritiri_mancati: operativeDeliveries.filter((d) => (d.stato === "anomalia" || d.esito === "non_consegnato") && d.tipo_stop === "pickup").length,
     daFare: operativeDeliveries.filter((d) => !isClosed(d) && d.stato !== "anomalia").length,
     colli: operativeDeliveries.reduce((sum, c) => sum + deliveredColli(c), 0),
   };
@@ -503,8 +505,9 @@ export function AdminDashboard({ deliveries, adminSearch, onAdminSearchChange }:
     { label: "Veicoli attivi", value: activeVehicles, icon: Truck, tone: "text-blue-300" },
     { label: "DDT assegnati", value: opStats.total, icon: FileText, tone: "text-white" },
     { label: "DDT consegnati", value: opStats.consegnati, icon: CheckCircle, tone: "text-emerald-300" },
-    { label: "Colli consegnati", value: opStats.colli, icon: Package, tone: "text-orange-300" },
-    { label: "Anomalie", value: opStats.anomalie, icon: AlertOctagon, tone: "text-rose-300" },
+    { label: "Ritiri", value: opStats.ritiri_effettuati, icon: Package, tone: "text-blue-300" },
+    { label: "Anomalie Consegna", value: opStats.anomalie, icon: AlertOctagon, tone: "text-rose-300" },
+    { label: "Ritiri Mancati/Parz.", value: opStats.ritiri_mancati + opStats.parziali, icon: AlertOctagon, tone: "text-amber-300" },
   ];
 
   return (

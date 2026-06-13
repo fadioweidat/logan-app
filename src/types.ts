@@ -79,6 +79,9 @@ export type RejectReason =
   | "impossibile_parcheggiare"
   | "zona_non_fattibile"
   | "problema_sicurezza"
+  | "merce_non_pronta"
+  | "rifiutato"
+  | "telefono_irraggiungibile"
   | "altro";
 
 export interface AiField<T = string | number | boolean | string[] | null> {
@@ -157,6 +160,7 @@ export interface ConsegnaRecord {
   esito_note?: string | null;
   colli_consegnati?: number | null;
   colli_mancanti?: number | null;
+  tipo_stop?: "delivery" | "pickup" | null;
 }
 
 // Driver Interface

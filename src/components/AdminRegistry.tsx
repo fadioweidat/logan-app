@@ -105,13 +105,29 @@ export function AdminRegistry({ section }: AdminRegistryProps) {
     setError(null);
     try {
       const base = section === "giri" ? "giri-programmati" : section;
-      await jsonFetch(`/api/${base}${editing ? `/${editing.id}` : ""}`, {
-        method: editing ? "PUT" : "POST",
-        body: JSON.stringify(form),
+      const method = editing ? "PUT" : "POST";
+      const payload = JSON.stringify(form);
+      
+      if (section === "autisti") {
+        console.log("[AUTISTI_UPDATE_PAYLOAD]", { method, url: `/api/${base}${editing ? `/${editing.id}` : ""}`, payload: form });
+      }
+
+      const result = await jsonFetch(`/api/${base}${editing ? `/${editing.id}` : ""}`, {
+        method,
+        body: payload,
       });
+
+      if (section === "autisti") {
+        console.log("[AUTISTI_UPDATE_RESULT]", result);
+      }
+
       setEditing(null);
       setForm(emptyForm);
       await load();
+      
+      if (section === "autisti") {
+        console.log("[AUTISTI_RELOAD_AFTER_UPDATE]");
+      }
     } catch (err: any) {
       setError(err.message || "Salvataggio non riuscito.");
     } finally {

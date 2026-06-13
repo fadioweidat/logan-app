@@ -113,9 +113,12 @@ export function AdminReports({ payload }: { payload: any }) {
     const anomalie = report.anomalie.filter((a: any) => consegne.some((c: any) => c.id === a.consegna_id));
 
     const closedConsegne = consegne.filter(isClosedDelivery);
-    const consegnati = closedConsegne.filter((c: any) => (c.esito || "consegnato") === "consegnato").length;
-    const mancati = closedConsegne.filter((c: any) => c.esito === "non_consegnato").length;
-    const parziali = closedConsegne.filter((c: any) => c.esito === "parziale").length;
+    const consegnati = closedConsegne.filter((c: any) => (c.esito || "consegnato") === "consegnato" && c.tipo_stop !== "pickup").length;
+    const ritiriEffettuati = closedConsegne.filter((c: any) => (c.esito || "consegnato") === "consegnato" && c.tipo_stop === "pickup").length;
+    const mancati = closedConsegne.filter((c: any) => c.esito === "non_consegnato" && c.tipo_stop !== "pickup").length;
+    const ritiriMancati = closedConsegne.filter((c: any) => c.esito === "non_consegnato" && c.tipo_stop === "pickup").length;
+    const parziali = closedConsegne.filter((c: any) => c.esito === "parziale" && c.tipo_stop !== "pickup").length;
+    const ritiriParziali = closedConsegne.filter((c: any) => c.esito === "parziale" && c.tipo_stop === "pickup").length;
     
     const colli = consegne.reduce((sum: number, c: any) => sum + safeColli(c.colli), 0);
     const colliConsegnati = closedConsegne.reduce((sum: number, c: any) => {
@@ -182,6 +185,9 @@ export function AdminReports({ payload }: { payload: any }) {
       ddtConsegnati: consegnati,
       ddtMancati: mancati,
       ddtParziali: parziali,
+      ritiriEffettuati,
+      ritiriMancati,
+      ritiriParziali,
       colliAssegnati: colli,
       colliConsegnati,
       colliMancanti,
@@ -204,10 +210,13 @@ export function AdminReports({ payload }: { payload: any }) {
   const waDaily = `REPORT GIORNALIERO ${dailyData.date.split("-").reverse().join("/")}
 Autisti attivi: ${dailyData.autistiAttivi}
 Giri completati: ${dailyData.giriChiusi}
-DDT assegnati: ${dailyData.ddtAssegnati}
-Consegnati: ${dailyData.ddtConsegnati}
-Mancati: ${dailyData.ddtMancati}
-Parziali: ${dailyData.ddtParziali}
+DDT assegnati (totale stop): ${dailyData.ddtAssegnati}
+Consegne OK: ${dailyData.ddtConsegnati}
+Consegne Mancate: ${dailyData.ddtMancati}
+Consegne Parziali: ${dailyData.ddtParziali}
+Ritiri OK: ${dailyData.ritiriEffettuati}
+Ritiri Mancati: ${dailyData.ritiriMancati}
+Ritiri Parziali: ${dailyData.ritiriParziali}
 
 Colli consegnati: ${dailyData.colliConsegnati}
 
@@ -289,15 +298,25 @@ Anomalie: ${dailyData.anomalieCount}`;
     const totKm = autistiStats.reduce((s, a) => s + a.kmTotali, 0);
     const kmStimati = giri.reduce((sum: number, g: any) => sum + safeNum(g.km_route), 0);
     const diffKm = totKm - kmStimati;
-    
+
+    const totaleRitiriEffettuatiW = closedConsegne.filter((c: any) => (c.esito || "consegnato") === "consegnato" && c.tipo_stop === "pickup").length;
+    const totaleRitiriMancatiW = closedConsegne.filter((c: any) => c.esito === "non_consegnato" && c.tipo_stop === "pickup").length;
+    const totaleRitiriParzialiW = closedConsegne.filter((c: any) => c.esito === "parziale" && c.tipo_stop === "pickup").length;
+    const totaleConsegnatiSoloDelivery = closedConsegne.filter((c: any) => (c.esito || "consegnato") === "consegnato" && c.tipo_stop !== "pickup").length;
+    const totaleMancatiSoloDelivery = closedConsegne.filter((c: any) => c.esito === "non_consegnato" && c.tipo_stop !== "pickup").length;
+    const totaleParzialeSoloDelivery = closedConsegne.filter((c: any) => c.esito === "parziale" && c.tipo_stop !== "pickup").length;
+
     return {
       week: dateWeekly,
       totaleGiri: giri.length,
       totaleAutisti: autistiMap.size,
       totaleDdt: consegne.length,
-      totaleConsegnati: autistiStats.reduce((s, a) => s + a.consegnati, 0),
-      totaleMancati: autistiStats.reduce((s, a) => s + a.mancati, 0),
-      totaleParziali: autistiStats.reduce((s, a) => s + a.parziali, 0),
+      totaleConsegnati: totaleConsegnatiSoloDelivery,
+      totaleMancati: totaleMancatiSoloDelivery,
+      totaleParziali: totaleParzialeSoloDelivery,
+      totaleRitiriEffettuati: totaleRitiriEffettuatiW,
+      totaleRitiriMancati: totaleRitiriMancatiW,
+      totaleRitiriParziali: totaleRitiriParzialiW,
       totaleColli: autistiStats.reduce((s, a) => s + a.colli, 0),
       totaleColliAssegnati: autistiStats.reduce((s, a) => s + a.colliAssegnati, 0),
       totaleKm: totKm,
@@ -316,9 +335,12 @@ Anomalie: ${dailyData.anomalieCount}`;
 Totale Giri: ${weeklyData.totaleGiri}
 Totale Autisti: ${weeklyData.totaleAutisti}
 DDT Assegnati: ${weeklyData.totaleDdt}
-Consegnati: ${weeklyData.totaleConsegnati}
-Mancati: ${weeklyData.totaleMancati}
-Parziali: ${weeklyData.totaleParziali}
+Consegne OK: ${weeklyData.totaleConsegnati}
+Consegne Mancate: ${weeklyData.totaleMancati}
+Consegne Parziali: ${weeklyData.totaleParziali}
+Ritiri OK: ${weeklyData.totaleRitiriEffettuati}
+Ritiri Mancati: ${weeklyData.totaleRitiriMancati}
+Ritiri Parziali: ${weeklyData.totaleRitiriParziali}
 Km GPS reali: ${weeklyData.totaleKm.toFixed(1)} km
 Differenza KM: ${(weeklyData.diffKm > 0 ? "+" : "") + weeklyData.diffKm.toFixed(1)} km
 Media consegne x autista: ${weeklyData.mediaConsegne}
@@ -342,9 +364,15 @@ Anomalie: ${weeklyData.totaleAnomalie}`;
     const rifornimenti = report.rifornimenti.filter((r: any) => giriIds.includes(r.giro_id));
     const anomalie = report.anomalie.filter((a: any) => consegne.some((c: any) => c.id === a.consegna_id));
 
-    const consegnati = closedConsegne.filter((c: any) => (c.esito || "consegnato") === "consegnato").length;
+    const consegneDelivery = consegne.filter((c: any) => c.tipo_stop !== "pickup");
+    const consegnati = closedConsegne.filter((c: any) => (c.esito || "consegnato") === "consegnato" && c.tipo_stop !== "pickup").length;
+    const ritiriEffettuatiM = closedConsegne.filter((c: any) => (c.esito || "consegnato") === "consegnato" && c.tipo_stop === "pickup").length;
+    const ritiriMancatiM = closedConsegne.filter((c: any) => c.esito === "non_consegnato" && c.tipo_stop === "pickup").length;
+    const ritiriParzialiM = closedConsegne.filter((c: any) => c.esito === "parziale" && c.tipo_stop === "pickup").length;
+    const totaleMancatiM = closedConsegne.filter((c: any) => c.esito === "non_consegnato" && c.tipo_stop !== "pickup").length;
+    const totaleParzialiM = closedConsegne.filter((c: any) => c.esito === "parziale" && c.tipo_stop !== "pickup").length;
     const totKm = giri.reduce((sum: number, g: any) => sum + (g.km_finali != null && g.km_iniziali != null ? g.km_finali - g.km_iniziali : 0), 0);
-    const perc = consegne.length ? Math.round((consegnati / consegne.length) * 100) : 0;
+    const perc = consegneDelivery.length ? Math.round((consegnati / consegneDelivery.length) * 100) : 0;
 
     const autistiMap = new Map<string, any>();
     const mezziMap = new Map<string, any>();
@@ -414,8 +442,11 @@ Anomalie: ${weeklyData.totaleAnomalie}`;
       totaleDdt: consegne.length,
       totaleConsegnati: consegnati,
       percConsegnati: perc,
-      totaleMancati: closedConsegne.filter((c: any) => c.esito === "non_consegnato").length,
-      totaleParziali: closedConsegne.filter((c: any) => c.esito === "parziale").length,
+      totaleMancati: totaleMancatiM,
+      totaleParziali: totaleParzialiM,
+      totaleRitiriEffettuati: ritiriEffettuatiM,
+      totaleRitiriMancati: ritiriMancatiM,
+      totaleRitiriParziali: ritiriParzialiM,
       totaleKm: totKm,
       totaleKmStimati: kmStimati,
       diffKm,
@@ -435,9 +466,12 @@ Anomalie: ${weeklyData.totaleAnomalie}`;
   const waMonthly = `REPORT MENSILE ${monthlyData.month}
 Totale Giri: ${monthlyData.totaleGiri}
 DDT Assegnati: ${monthlyData.totaleDdt}
-Consegnati: ${monthlyData.totaleConsegnati} (${monthlyData.percConsegnati}%)
-Mancati: ${monthlyData.totaleMancati}
-Parziali: ${monthlyData.totaleParziali}
+Consegne OK: ${monthlyData.totaleConsegnati} (${monthlyData.percConsegnati}%)
+Consegne Mancate: ${monthlyData.totaleMancati}
+Consegne Parziali: ${monthlyData.totaleParziali}
+Ritiri OK: ${monthlyData.totaleRitiriEffettuati}
+Ritiri Mancati: ${monthlyData.totaleRitiriMancati}
+Ritiri Parziali: ${monthlyData.totaleRitiriParziali}
 
 Km GPS reali: ${monthlyData.totaleKm.toFixed(1)} km
 Differenza KM: ${(monthlyData.diffKm > 0 ? "+" : "") + monthlyData.diffKm.toFixed(1)} km
@@ -499,8 +533,10 @@ Anomalie: ${monthlyData.totaleAnomalie}`;
               { l: "Autisti attivi", v: dailyData.autistiAttivi, t: "text-blue-400" },
               { l: "Giri (Aperti / Chiusi)", v: `${dailyData.giriAperti} / ${dailyData.giriChiusi}`, t: "text-slate-300" },
               { l: "DDT Assegnati", v: dailyData.ddtAssegnati, t: "text-white" },
-              { l: "DDT Consegnati", v: dailyData.ddtConsegnati, t: "text-emerald-400" },
-              { l: "DDT Mancati / Parz.", v: `${dailyData.ddtMancati} / ${dailyData.ddtParziali}`, t: "text-amber-400" },
+              { l: "Consegne OK", v: dailyData.ddtConsegnati, t: "text-emerald-400" },
+              { l: "Consegne Manc. / Parz.", v: `${dailyData.ddtMancati} / ${dailyData.ddtParziali}`, t: "text-amber-400" },
+              { l: "Ritiri OK", v: dailyData.ritiriEffettuati, t: "text-blue-300" },
+              { l: "Ritiri Manc. / Parz.", v: `${dailyData.ritiriMancati} / ${dailyData.ritiriParziali}`, t: "text-sky-400" },
               { l: "Colli Consegnati", v: `${dailyData.colliConsegnati} / ${dailyData.colliAssegnati}`, t: "text-orange-400" },
               { l: "Colli Mancanti", v: dailyData.colliMancanti, t: "text-rose-400" },
               { l: "Km GPS Reali", v: dailyData.kmReali != null ? `${dailyData.kmReali.toFixed(1)} km` : "N.D.", t: "text-emerald-300" },
@@ -581,8 +617,10 @@ Anomalie: ${monthlyData.totaleAnomalie}`;
             {[
               { l: "Totale Giri / Autisti", v: `${weeklyData.totaleGiri} / ${weeklyData.totaleAutisti}`, t: "text-blue-400" },
               { l: "DDT Totali", v: weeklyData.totaleDdt, t: "text-white" },
-              { l: "DDT Consegnati", v: weeklyData.totaleConsegnati, t: "text-emerald-400" },
-              { l: "DDT Manc. / Parz.", v: `${weeklyData.totaleMancati} / ${weeklyData.totaleParziali}`, t: "text-amber-400" },
+              { l: "Consegne OK", v: weeklyData.totaleConsegnati, t: "text-emerald-400" },
+              { l: "Cons. Manc. / Parz.", v: `${weeklyData.totaleMancati} / ${weeklyData.totaleParziali}`, t: "text-amber-400" },
+              { l: "Ritiri OK", v: weeklyData.totaleRitiriEffettuati, t: "text-blue-300" },
+              { l: "Ritiri Manc. / Parz.", v: `${weeklyData.totaleRitiriMancati} / ${weeklyData.totaleRitiriParziali}`, t: "text-sky-400" },
               { l: "Colli Totali", v: `${weeklyData.totaleColli} / ${weeklyData.totaleColliAssegnati}`, t: "text-orange-400" },
               { l: "Km GPS Totali", v: `${weeklyData.totaleKm.toFixed(1)} km`, t: "text-emerald-300" },
               { l: "Differenza Km", v: (weeklyData.diffKm > 0 ? "+" : "") + weeklyData.diffKm.toFixed(1) + " km", t: "text-amber-300" },
@@ -645,8 +683,10 @@ Anomalie: ${monthlyData.totaleAnomalie}`;
             {[
               { l: "Totale Giri Mese", v: monthlyData.totaleGiri, t: "text-blue-400" },
               { l: "DDT Totali Mese", v: monthlyData.totaleDdt, t: "text-white" },
-              { l: "Consegne Riuscite", v: `${monthlyData.totaleConsegnati} (${monthlyData.percConsegnati}%)`, t: "text-emerald-400" },
-              { l: "Mancati / Parziali", v: `${monthlyData.totaleMancati} / ${monthlyData.totaleParziali}`, t: "text-amber-400" },
+              { l: "Consegne OK", v: `${monthlyData.totaleConsegnati} (${monthlyData.percConsegnati}%)`, t: "text-emerald-400" },
+              { l: "Cons. Manc. / Parz.", v: `${monthlyData.totaleMancati} / ${monthlyData.totaleParziali}`, t: "text-amber-400" },
+              { l: "Ritiri OK", v: monthlyData.totaleRitiriEffettuati, t: "text-blue-300" },
+              { l: "Ritiri Manc. / Parz.", v: `${monthlyData.totaleRitiriMancati} / ${monthlyData.totaleRitiriParziali}`, t: "text-sky-400" },
               { l: "Colli Consegnati", v: `${monthlyData.colliConsegnati} / ${monthlyData.colliAssegnati}`, t: "text-orange-400" },
               { l: "Colli Mancanti", v: monthlyData.colliMancanti, t: "text-rose-400" },
               { l: "Km GPS Totali", v: `${monthlyData.totaleKm.toFixed(1)} km`, t: "text-emerald-300" },
